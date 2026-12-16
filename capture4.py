@@ -15,7 +15,7 @@ instant. The HAT shows up as ONE camera on the Pi's single CSI port (no mux
 board needed - a Pi 4B is enough).
 
 Run on the Raspberry Pi (Raspberry Pi OS with picamera2):
-    python3 capture4.py                  # capture 4 photos + make flipbook.gif
+    python3 capture4.py                  # capture 4 photos + make <run>_flipbook.gif
     python3 capture4.py --no-gif         # just save the photos
     python3 capture4.py --show-config    # show the active settings
 
@@ -175,7 +175,7 @@ def main() -> None:
         deliver(cfg, out_dir)
         return
 
-    gif_path = out_dir / "flipbook.gif"
+    gif_path = out_dir / f"{out_dir.name}_flipbook.gif"
     build_gif(paths, gif_path, cfg)
     print(f"GIF ready: {gif_path}")
     deliver(cfg, out_dir)

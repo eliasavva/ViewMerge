@@ -61,7 +61,7 @@ Each field is explained by the `_comments` block at the top of the file
 | `align_views` | shift each view so the subject lines up across frames (sweep look) | `true` |
 | `align_max_shift` | alignment tolerance as a fraction of image width; a bigger shift counts as a mismatch and the view stays unaligned | `0.30` |
 | `align_crop` | crop every frame to the region they all still cover (same aspect ratio, centred), so alignment leaves no coloured bar on an edge; the GIF comes out slightly smaller; `false` = keep the bar, filled with the edge colour | `true` |
-| `mp4` | also write `flipbook.mp4` (H.264) next to every GIF - full colour (no 256-colour limit), ~7× smaller, plays in browsers and phones; needs `pip install imageio-ffmpeg` on the Pi (the GIF is built either way) | `true` |
+| `mp4` | also write `<run>_flipbook.mp4` (H.264) next to every GIF - full colour (no 256-colour limit), ~7× smaller, plays in browsers and phones; needs `pip install imageio-ffmpeg` on the Pi (the GIF is built either way) | `true` |
 | `capture_warmup` | seconds the camera settles before the shot | `0.7` |
 | `usb_warmup_frames` | frames a USB webcam discards before the shot | `15` |
 | `capture_size` | `[w, h]` composite-frame resolution; `null` = the kit's native composite (4656×3496) | `null` |
@@ -330,8 +330,9 @@ pip install imageio-ffmpeg   # for the flipbook.mp4 output (config: "mp4")
 python3 camera_daemon.py --led 27
 ```
 
-Press the button → the 4 lens views + `flipbook.gif` (+ `flipbook.mp4`
-when the `mp4` setting is on) are stored under `shots/<timestamp>/`.
+Press the button → the 4 lens views + `<timestamp>_flipbook.gif` (+ the
+matching `.mp4` when the `mp4` setting is on) are stored under
+`shots/<timestamp>/`.
 The MP4 needs `pip install imageio-ffmpeg` on the Pi once; without it the
 GIF is still made and a warning is printed. By default **everything is kept** on the Pi; if you
 ever want to cap its storage, add `--keep N` (e.g. `--keep 200` keeps the

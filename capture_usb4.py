@@ -6,7 +6,7 @@ Grabs one still from each of up to 4 USB webcams (works on Windows,
 Linux, and Raspberry Pi), then builds a GIF with viewmerge.py.
 
 Run anywhere OpenCV is installed:
-    python capture_usb4.py                # capture 4 photos + make flipbook.gif
+    python capture_usb4.py                # capture 4 photos + make <run>_flipbook.gif
     python capture_usb4.py --no-gif       # just save the photos
     python capture_usb4.py --list         # show which camera indices exist
     python capture_usb4.py --show-config  # show the active settings
@@ -148,7 +148,7 @@ def main() -> None:
     if args.no_gif:
         return
 
-    gif_path = out_dir / "flipbook.gif"
+    gif_path = out_dir / f"{out_dir.name}_flipbook.gif"
     build_gif(paths, gif_path, cfg)
     print(f"GIF ready: {gif_path}")
 

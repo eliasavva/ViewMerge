@@ -9,7 +9,7 @@ A real window (customtkinter), not a browser tab. It:
     source photos, and saves everything at FULL resolution (raw bytes, no
     re-encoding - verified byte-identical);
   - keeps ONE library folder with every run (received OR synced) as its own
-    subfolder of photos + flipbook.gif - default Pictures/ViewMerge,
+    subfolder of photos + <run>_flipbook.gif - default Pictures/ViewMerge,
     changeable with the "Folder" button; deleting a run from that folder
     (Finder/Explorer) removes it from the app for good;
   - can fetch the Pi's whole library on demand ("Sync from Pi").
@@ -1172,11 +1172,14 @@ class App(ctk.CTk):
                          if f.is_file() and f.suffix.lower() in ALLOWED]
                 if not files:
                     continue
-                gif = d / "flipbook.gif"
-                mp4 = d / "flipbook.mp4"
+                # outputs are named <run-folder>_flipbook.gif/.mp4; fall
+                # back to the old fixed "flipbook.*" names for old runs
+                gif = next((p for p in (d / f"{d.name}_flipbook.gif",
+                                        d / "flipbook.gif") if p.exists()), None)
+                mp4 = next((p for p in (d / f"{d.name}_flipbook.mp4",
+                                        d / "flipbook.mp4") if p.exists()), None)
                 photos = sorted(f for f in files if f not in (gif, mp4))
-                runs.append((d.name, gif if gif.exists() else None,
-                             mp4 if mp4.exists() else None, photos))
+                runs.append((d.name, gif, mp4, photos))
         return runs
 
     def refresh(self):

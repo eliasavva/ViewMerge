@@ -81,7 +81,7 @@ def take_picture(cfg: dict, shots_dir: Path, led) -> None:
         print("  ERROR: fewer than 2 photos - no GIF made. Ready for next shot.")
         return
 
-    gif_path = out_dir / "flipbook.gif"
+    gif_path = out_dir / f"{out_dir.name}_flipbook.gif"
     build_gif(paths, gif_path, cfg)
     print(f"  saved: {gif_path}")
     deliver(cfg, out_dir)

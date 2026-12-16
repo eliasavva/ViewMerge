@@ -4,7 +4,8 @@ desktop_receiver.py - runs on your PC, receives shots from the Pi.
 
 Start it and note the URL it prints, then put that URL in config.json on
 the Pi ("pc_url"). From then on, every capture the Pi takes is uploaded
-here automatically (4 JPEGs + flipbook.gif) and appears in the gallery.
+here automatically (4 JPEGs + the run's flipbook GIF/MP4) and appears in
+the gallery.
 
 Usage:
     python desktop_receiver.py                  # listen on port 8080
@@ -202,12 +203,18 @@ class Handler(BaseHTTPRequestHandler):
                     if not d.is_dir():
                         continue
                     files = sorted(f.name for f in d.iterdir() if f.is_file())
+                    # outputs are named <run-folder>_flipbook.gif/.mp4; fall
+                    # back to the old fixed "flipbook.*" names for old runs
+                    gif = next((n for n in (f"{d.name}_flipbook.gif", "flipbook.gif")
+                                if n in files), None)
+                    mp4 = next((n for n in (f"{d.name}_flipbook.mp4", "flipbook.mp4")
+                                if n in files), None)
                     runs.append({
                         "run": d.name,
-                        "gif": "flipbook.gif" if "flipbook.gif" in files else None,
+                        "gif": gif,
                         "photos": [f for f in files if Path(f).suffix.lower() in ALLOWED
-                                   and f not in ("flipbook.gif", "flipbook.mp4")],
-                        "mp4": "flipbook.mp4" if "flipbook.mp4" in files else None,
+                                   and f not in (gif, mp4)],
+                        "mp4": mp4,
                     })
             self._send(200, json.dumps(runs).encode(), "application/json")
         elif path == "/api/status":
