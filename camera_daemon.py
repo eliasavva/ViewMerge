@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""
+camera_daemon.py - run ViewMerge like a real camera on a Raspberry Pi.
+
+One press of a physical shutter button = one "picture": the synchronized
+quad camera HAT captures a single composite frame, which is split into its
+four lens views and merged into one ping-pong GIF (+ MP4 when the "mp4"
+setting is on), stored in shots/.
+
+Wiring (no resistors needed for the button - internal pull-up is used):
+    Shutter button: one leg to GPIO 17 (pin 11), other leg to GND (pin 39)
+    Optional LED:   anode (long leg) through a 220-330 ohm resistor to
+                    GPIO 27 (pin 13), cathode (short leg) to GND
+
+Defaults (speed, resolution, storage, pins) come from config.json;
+command-line options override it. Settings edited from the desktop app
+("Pi settings" dialog) are re-read before every shot, so they take
+effect on the next picture without a restart.
+
+Setup on the Raspberry Pi (Raspberry Pi OS):
+    sudo apt install python3-picamera2 python3-gpiozero python3-pil
+    pip install imageio-ffmpeg   # for the flipbook.mp4 output (config: "mp4")
+    mkdir -p ~/viewmerge    # copy viewmerge.py, capture4.py, camera_daemon.py,
+                            # config.py, config.json, delivery.py,
+                            # pi_server.py, discovery.py here
+    python3 camera_daemon.py    # test it, then install as a boot service (README.md)
+
+Run options:
+    python3 camera_daemon.py --show-config   # see the active values
+    python3 camera_daemon.py --pin 17 --led 27
+    python3 camera_daemon.py --keep 200      # optional: cap the Pi's storage
+                                             # to the newest 200 runs (default
+                                             # 0 = keep everything)
+"""
+
+import argparse
+import shutil
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+try:
+    from gpiozero import Button, LED
+except ImportError:
+    sys.exit("gpiozero is not installed. On a Raspberry Pi:  sudo apt install python3-gpiozero")
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import config as vmconfig  # noqa: E402
+from capture4 import capture_all  # noqa: E402
+from delivery import deliver  # noqa: E402
+from viewmerge import build_gif  # noqa: E402
+
+
+def prune_old_shots(shots_dir: Path, keep: int) -> None:
+    """Delete the oldest run folders so only the newest `keep` remain."""
+    if keep <= 0:
+        return
+    runs = sorted(d for d in shots_dir.iterdir() if d.is_dir())
+    for old in runs[: max(0, len(runs) - keep)]:
+        shutil.rmtree(old, ignore_errors=True)
+        print(f"  pruned old run: {old.name}")
+
+
+def take_picture(cfg: dict, shots_dir: Path, led) -> None:
+    """Capture every camera, merge into a GIF, store, tidy up."""
+    out_dir = shots_dir / datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if led is not None:
+        led.on()  # "exposure" indicator while capturing
+    t0 = time.time()
+    try:
+        paths = capture_all(out_dir, cfg)
+    finally:
+        if led is not None:
+            led.off()
+    print(f"  captured {len(paths)} photo(s) in {time.time() - t0:.1f}s")
+
+    if len(paths) < 2:
+        print("  ERROR: fewer than 2 photos - no GIF made. Ready for next shot.")
+        return
+
+    gif_path = out_dir / "flipbook.gif"
+    build_gif(paths, gif_path, cfg)
+    print(f"  saved: {gif_path}")
+    deliver(cfg, out_dir)
+    prune_old_shots(shots_dir, cfg["keep_runs"])
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="ViewMerge shutter-button camera daemon (Raspberry Pi).")
+    ap.add_argument("--pin", type=int, default=None, help="GPIO pin for the shutter button (config: button_pin)")
+    ap.add_argument("--led", type=int, default=None, help="GPIO pin for an activity LED (config: led_pin)")
+    ap.add_argument("--shots-dir", default=None, help="where runs are stored (config: shots_dir)")
+    ap.add_argument("--keep", type=int, default=None, help="keep newest N runs (config: keep_runs)")
+    ap.add_argument("-d", "--duration", type=float, default=None, help="GIF: seconds per frame (config: duration)")
+    ap.add_argument("-W", "--width", type=int, default=None, help="GIF: width in px (config: gif_width)")
+    ap.add_argument("-l", "--loop", type=int, default=None, help="GIF: loop count (config: loop)")
+    ap.add_argument("--order", choices=["pingpong", "linear"], default=None, help="GIF frame order (config: order)")
+    ap.add_argument("--warmup", type=float, default=None, help="camera settle time in s (config: capture_warmup)")
+    ap.add_argument("--size", type=int, nargs=2, metavar=("W", "H"), default=None,
+                    help="capture resolution (config: capture_size; default sensor native)")
+    vmconfig.add_show_config_flag(ap)
+    args = ap.parse_args()
+
+    if args.show_config:
+        vmconfig.show_config()
+        return
+
+    overrides = dict(
+        duration=args.duration,
+        gif_width=args.width,
+        loop=args.loop,
+        order=args.order,
+        capture_warmup=args.warmup,
+        capture_size=args.size,
+        shots_dir=args.shots_dir,
+        keep_runs=args.keep,
+        button_pin=args.pin,
+        led_pin=args.led,
+    )
+    cfg = vmconfig.apply_overrides(vmconfig.load_config(), **overrides)
+
+    shots_dir = Path(cfg["shots_dir"])
+    shots_dir.mkdir(parents=True, exist_ok=True)
+
+    if cfg.get("serve_port"):
+        from pi_server import local_ip, start_server, start_discovery
+        if start_server(shots_dir, cfg["serve_port"],
+                        allow_delete=bool(cfg.get("allow_remote_delete", True)),
+                        allow_config=bool(cfg.get("allow_remote_config", True))):
+            print(f"PC sync: library server at http://{local_ip()}:{cfg['serve_port']}")
+            start_discovery(cfg["serve_port"])
+            print("  auto-pairing: the PC app finds this Pi by itself on the LAN")
+
+    button = Button(cfg["button_pin"], pull_up=True, bounce_time=0.3)
+    led = LED(cfg["led_pin"]) if cfg["led_pin"] is not None else None
+
+    print(f"Settings ({vmconfig.CONFIG_PATH.name}): {vmconfig.summarize(cfg)}")
+    print(f"ViewMerge camera ready - press the button on GPIO {cfg['button_pin']} to take a picture.")
+    print(f"Storing runs in: {shots_dir.resolve()}   (Ctrl+C to quit)")
+
+    def fresh_config():
+        """Re-read config.json before every shot: settings edited from the
+        PC app take effect on the next picture, no restart needed. A broken
+        file never kills the daemon - the last good settings stay in use."""
+        try:
+            return vmconfig.apply_overrides(vmconfig.load_config(), **overrides)
+        except (Exception, SystemExit) as exc:
+            print(f"  (config reload failed, keeping current settings: {exc})")
+            return None
+
+    try:
+        while True:
+            button.wait_for_press()
+            print(f"[{datetime.now():%H:%M:%S}] Shutter pressed - capturing...")
+            new_cfg = fresh_config()
+            if new_cfg is not None:
+                cfg = new_cfg
+                shots_dir = Path(cfg["shots_dir"])
+                shots_dir.mkdir(parents=True, exist_ok=True)
+            take_picture(cfg, shots_dir, led)
+            print("Ready.")
+    except KeyboardInterrupt:
+        print("Bye.")
+
+
+if __name__ == "__main__":
+    main()

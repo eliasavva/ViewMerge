@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""
+capture4.py - Raspberry Pi capture script for ViewMerge.
+
+Captures one still from the synchronized quad camera HAT - it combines its
+four lenses into a single 2x2 composite frame (4656 x 3496, each lens
+2328 x 1748) - splits that frame into the four quadrant views
+(top-left, top-right, bottom-left, bottom-right), then builds a ping-pong
+GIF with viewmerge.py: the four lenses are mounted in a line, so the
+default order (1-2-3-4-3-2) sweeps the viewpoint back and forth across
+the line.
+
+The four lenses are hardware-synchronised, so all views come from the same
+instant. The HAT shows up as ONE camera on the Pi's single CSI port (no mux
+board needed - a Pi 4B is enough).
+
+Run on the Raspberry Pi (Raspberry Pi OS with picamera2):
+    python3 capture4.py                  # capture 4 photos + make flipbook.gif
+    python3 capture4.py --no-gif         # just save the photos
+    python3 capture4.py --show-config    # show the active settings
+
+Defaults (speed, resolution, storage) come from config.json; command-line
+options override it.
+
+Setup: enable the HAT per the kit's instructions (device-tree overlay in
+/boot/firmware/config.txt), reboot, then check that it is seen as one
+camera: libcamera-hub --list-cameras
+
+Requires: sudo apt install python3-picamera2 python3-pil
+"""
+
+import argparse
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+try:
+    from picamera2 import Picamera2
+except ImportError:
+    sys.exit(
+        "picamera2 is not installed.\n"
+        "This script must run on a Raspberry Pi with Raspberry Pi OS:\n"
+        "    sudo apt install python3-picamera2"
+    )
+
+try:
+    from PIL import Image
+except ImportError:
+    sys.exit("Pillow is required:  sudo apt install python3-pil")
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import config as vmconfig  # noqa: E402
+from delivery import deliver  # noqa: E402
+from viewmerge import build_gif  # noqa: E402
+
+# The HAT's four quadrants in GIF view order (views 1-4). The lenses are
+# mounted in a line, mapped onto the quadrants in this order, so the views
+# sweep left-to-right and the default ping-pong order looks natural.
+QUADRANTS = ("top-left", "top-right", "bottom-left", "bottom-right")
+
+
+def quadrant_boxes(width: int, height: int) -> list[tuple[int, int, int, int]]:
+    """Crop boxes of the four quadrants of a width x height composite frame.
+
+    Each quadrant is half the frame's width and height, so this also works
+    for a capture_size override or any other composite resolution (on odd
+    sizes the right/bottom views pick up the extra pixel).
+    """
+    mid_x, mid_y = width // 2, height // 2
+    return [
+        (0, 0, mid_x, mid_y),           # top-left
+        (mid_x, 0, width, mid_y),       # top-right
+        (0, mid_y, mid_x, height),      # bottom-left
+        (mid_x, mid_y, width, height),  # bottom-right
+    ]
+
+
+def camera_available() -> bool:
+    """Check that the HAT shows up as camera 0."""
+    try:
+        cam = Picamera2(0)
+        cam.close()
+        return True
+    except Exception:
+        return False
+
+
+def capture_all(out_dir: Path, cfg: dict) -> list[Path]:
+    """Capture one composite frame from the HAT and split it into the four
+    quadrant views. Returns the saved file paths, in view order."""
+    warmup = cfg["capture_warmup"]
+    size = tuple(cfg["capture_size"]) if cfg["capture_size"] else None
+
+    paths: list[Path] = []
+    composite = out_dir / "_composite.jpg"  # temp: the HAT's full 2x2 frame
+    try:
+        cam = Picamera2(0)
+        if size is None:
+            config = cam.create_still_configuration()  # kit's full-res composite mode
+        else:
+            config = cam.create_still_configuration(main={"size": size})
+        cam.configure(config)
+        cam.start()
+        time.sleep(warmup)  # let auto-exposure / white balance settle
+        cam.capture_file(str(composite))
+        cam.stop()
+        cam.close()
+
+        # Split with Pillow: decode the composite JPEG once, crop the four
+        # quadrants, re-encode at high quality. The temp composite is
+        # removed again - a run folder always holds exactly the 4 views.
+        img = Image.open(composite)
+        img.load()
+        for name, box in zip(QUADRANTS, quadrant_boxes(*img.size)):
+            path = out_dir / f"cam{len(paths)}.jpg"
+            img.crop(box).save(path, quality=95)
+            paths.append(path)
+            print(f"  captured {name} view -> {path}")
+    except Exception as exc:
+        print(f"  WARNING: capture failed ({exc})")
+    finally:
+        composite.unlink(missing_ok=True)
+    return paths
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(
+        description="Capture the quad camera HAT's composite frame, split it into 4 views, build a ping-pong GIF.")
+    ap.add_argument("--no-gif", action="store_true", help="only save the photos, skip GIF creation")
+    ap.add_argument("-d", "--duration", type=float, default=None, help="GIF: seconds per frame (config: duration)")
+    ap.add_argument("-W", "--width", type=int, default=None, help="GIF: width in px (config: gif_width)")
+    ap.add_argument("-l", "--loop", type=int, default=None, help="GIF: loop count (config: loop)")
+    ap.add_argument("--order", choices=["pingpong", "linear"], default=None, help="GIF frame order (config: order)")
+    ap.add_argument("--warmup", type=float, default=None, help="camera settle time in s (config: capture_warmup)")
+    ap.add_argument("--size", type=int, nargs=2, metavar=("W", "H"), default=None,
+                    help="composite-frame resolution (config: capture_size; default the kit's native composite)")
+    vmconfig.add_show_config_flag(ap)
+    args = ap.parse_args()
+
+    if args.show_config:
+        vmconfig.show_config()
+        return
+
+    cfg = vmconfig.apply_overrides(
+        vmconfig.load_config(),
+        duration=args.duration,
+        gif_width=args.width,
+        loop=args.loop,
+        order=args.order,
+        capture_warmup=args.warmup,
+        capture_size=args.size,
+    )
+    print(f"Settings ({vmconfig.CONFIG_PATH.name}): {vmconfig.summarize(cfg)}")
+
+    if not camera_available():
+        sys.exit(
+            "No camera found.\n"
+            "Check the HAT's ribbon cable, and that its device-tree overlay is\n"
+            "enabled in /boot/firmware/config.txt. Debug with: libcamera-hub --list-cameras"
+        )
+    print("Found the quad camera HAT (camera 0).")
+
+    out_dir = Path(cfg["shots_dir"]) / datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    t0 = time.time()
+    paths = capture_all(out_dir, cfg)
+    print(f"Captured {len(paths)} photo(s) in {time.time() - t0:.1f}s -> {out_dir}")
+
+    if len(paths) < 2:
+        sys.exit("Need at least 2 photos for a GIF - nothing to do.")
+
+    if args.no_gif:
+        deliver(cfg, out_dir)
+        return
+
+    gif_path = out_dir / "flipbook.gif"
+    build_gif(paths, gif_path, cfg)
+    print(f"GIF ready: {gif_path}")
+    deliver(cfg, out_dir)
+
+
+if __name__ == "__main__":
+    main()

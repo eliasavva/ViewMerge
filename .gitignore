@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+
+# PyInstaller build artifacts
+build/
+dist/
+
+# Capture data & generated output (rebuilt by the app, too large for git)
+shots/
+received/
+merged_*.gif
+[0-9]*_[0-9]*.jpg
+
+# transient files
+*.tmp
