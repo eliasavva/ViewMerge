@@ -320,9 +320,9 @@ def build_gif(image_paths: list[Path], output: Path, cfg: dict,
         optimize=True,
     )
 
-    # explicit --mp4 wins; otherwise the "mp4" config key decides (default:
-    # write flipbook.mp4 next to the GIF)
-    if mp4 is None and cfg.get("mp4", False):
+    # explicit --mp4 wins; otherwise the "mp4" config key decides (on by
+    # default: write flipbook.mp4 next to the GIF)
+    if mp4 is None and cfg.get("mp4", True):
         mp4 = output.with_suffix(".mp4")
     if mp4 is not None:
         write_mp4(frames, indices, cfg["duration"], mp4)
