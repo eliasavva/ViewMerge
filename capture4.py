@@ -100,6 +100,7 @@ class WarmCamera:
     def __init__(self, capture_size):
         self.size = list(capture_size) if capture_size else None
         self.cam = None
+        self._af = None        # (continuous, focused, failed) control values
         self._open()
 
     def _open(self):
@@ -110,6 +111,7 @@ class WarmCamera:
             config = self.cam.create_still_configuration(main={"size": tuple(self.size)})
         self.cam.configure(config)
         self.cam.start()
+        self._af = self._enable_continuous_af()
 
     def _close(self):
         for step in (self.cam.stop, self.cam.close):
@@ -126,84 +128,60 @@ class WarmCamera:
             self.size = size
             self._open()
 
-    def _autofocus(self, budget: float):
-        """Focus the lens before a shot, and wait for it.
-        picamera2 never touches autofocus on its own - without this the
-        lens stays wherever it was and the photos come out soft (live
-        preview looks fine because rpicam-vid runs continuous AF).
-        First try one single-shot cycle; if that fails or runs out of
-        budget, hand over to continuous AF - the mode the HAT's live
-        video focuses fine with - for another budget. Returns True when
-        the lens reports focus, False when neither sweep locked, None
-        when this camera exposes no autofocus at all."""
+    def _resolve_af_enums(self):
+        """(continuous mode, focused state, failed state) control values,
+        as enums when the libcamera bindings expose them and plain ints
+        otherwise (the Raspberry Pi fork uses the standard values)."""
+        try:
+            from libcamera import controls
+            return (controls.AfModeEnum.Continuous,
+                    controls.AfStateEnum.Focused,
+                    controls.AfStateEnum.Failed)
+        except Exception:
+            return 2, 2, 3  # AfMode.Continuous / AfState.Focused / Failed
+
+    def _enable_continuous_af(self):
+        """Put the lens in continuous autofocus - the mode rpicam-vid
+        uses, whose live preview focuses fine on this HAT - and return
+        (continuous, focused, failed); None when there is no AF."""
         try:
             if "AfMode" not in self.cam.camera_controls:
                 return None
-            from libcamera import controls
-            single = controls.AfModeEnum.Autofocus
-            continuous = controls.AfModeEnum.Continuous
-            manual = controls.AfModeEnum.Manual
-            trigger = controls.AfTriggerEnum.Start
-            focused = controls.AfStateEnum.Focused
-            failed = controls.AfStateEnum.Failed
+            values = self._resolve_af_enums()
+            self.cam.set_controls({"AfMode": values[0]})
+            return values
         except Exception:
-            # no python enums (old libcamera bindings): the values from
-            # Arducam's B0388 docs for the Raspberry Pi's libcamera fork
-            single, continuous, manual = 1, 2, 0
-            trigger, focused, failed = 0, 2, 3
+            return None
 
-        def current_state():
+    def _wait_focus(self, budget: float):
+        """Wait for the lens to report it is focused, up to `budget`
+        seconds. True = focused, False = ran out of time (captures
+        anyway), None = status unknown (metadata not available)."""
+        af = self._af
+        t0 = time.time()
+        state = None
+        while time.time() - t0 < budget:
             try:
-                return self.cam.capture_metadata().get("AfState")
+                state = self.cam.capture_metadata().get("AfState")
             except Exception:
                 return None
-
-        def wait_for(states, deadline):
-            """Poll until AfState is in `states`; the deadline's state
-            is returned when time runs out."""
-            while time.time() < deadline:
-                s = current_state()
-                if s is None:
-                    return None
-                if s in states:
-                    return s
-                time.sleep(0.05)
-            return current_state()
-
-        t0 = time.time()
-        try:
-            self.cam.set_controls({"AfMode": single, "AfTrigger": trigger})
-        except Exception as exc:
-            print(f"  autofocus unavailable ({exc})")
-            return None
-        s = wait_for((focused, failed), t0 + budget)
-        if s == focused:
-            print(f"  autofocus: focused in {time.time() - t0:.1f}s")
-            return True
-        print(f"  autofocus: single sweep did not lock (AfState={s})"
-              " - trying continuous AF")
-        try:
-            self.cam.set_controls({"AfMode": continuous})
-        except Exception:
-            return False
-        s = wait_for((focused,), time.time() + budget)
-        try:
-            # park the lens (stop it hunting while the camera waits warm)
-            self.cam.set_controls({"AfMode": manual})
-        except Exception:
-            pass
-        if s == focused:
-            print(f"  autofocus: focused (continuous) in {time.time() - t0:.1f}s")
-            return True
-        print(f"  autofocus: not converged (AfState={s}) - capturing anyway")
+            if state == af[1]:
+                print(f"  autofocus: locked in {time.time() - t0:.1f}s")
+                return True
+            if state == af[2]:
+                print("  autofocus: the lens reports it could not focus")
+                return False
+            time.sleep(0.05)
+        print(f"  autofocus: not locked after {budget:.1f}s "
+              f"(AfState={state}) - capturing anyway")
         return False
 
     def capture(self, out_dir: Path, warmup: float) -> list[Path]:
         """Grab one composite frame and split it into the four quadrant views."""
         t_settle = time.time()
-        af = self._autofocus(warmup)
+        af = self._wait_focus(warmup) if self._af else None
         if af is None:
-            time.sleep(warmup)  # no autofocus control: plain settle time
+            time.sleep(warmup)  # no autofocus (or no status): plain settle
         elif af:
             # keep the AE / white-balance settle about as long as before
             time.sleep(max(0.0, warmup - (time.time() - t_settle)))

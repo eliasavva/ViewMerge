@@ -349,16 +349,15 @@ quadrants - top-left, top-right, bottom-left, bottom-right become views
 sweeps the viewpoint back and forth across the line. They are stored as
 `cam0.jpg` … `cam3.jpg` in the run folder.
 
-The B0388 modules have **autofocus**, which the capture code triggers
-explicitly before every shot and waits for (the Pi's console prints
-`autofocus: focused in ...`). picamera2 - unlike rpicam-vid's live
-preview - never runs autofocus on its own, so without this the lens
-stays wherever it last was and the photos come out soft while video
-looks fine. If the single focus sweep doesn't lock, the code falls
-back to continuous AF (the mode rpicam-vid uses) for another round.
-`capture_warmup` (default `0.7` s) is the budget for each sweep plus
-exposure/white-balance settling; raise it if a shot comes out soft or
-wrongly exposed - e.g. `"capture_warmup": 1.5` in `config.json`.
+The B0388 modules have **autofocus**. The capture code switches the
+lens to continuous autofocus when the camera opens (the same mode
+rpicam-vid's live preview uses) and, before every shot, waits for the
+lens to report it is locked - the Pi's console prints
+`autofocus: locked in ...`. picamera2 on its own never runs autofocus,
+which is why stills used to come out soft while video looked sharp.
+`capture_warmup` (default `0.7` s) is the budget for that lock plus
+exposure/white-balance settling; if shots come out soft or wrongly
+exposed, raise it - e.g. `"capture_warmup": 1.5` in `config.json`.
 
 `camera_daemon.py` keeps the camera open between shots by default
 (`keep_camera_warm: true`), so a button press captures straight away
