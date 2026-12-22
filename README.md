@@ -298,7 +298,7 @@ Confirmed hardware: the **Arducam B0388** kit - a CamArray HAT with four
 **IMX519** 16 MP autofocus camera modules. The HAT combines its four
 lenses into a single 2×2 composite frame
 (4656 × 3496 - each lens sees 2328 × 1748, ~4 MP per view) and presents
-itself as **one** camera on the Pi's single CSI port, so a Pi 4B (4 GB -
+itself as **one** camera on the Pi's single CSI port, so a Pi 4B (2 GB -
 confirmed working) is all you need - no mux board.
 
 **Sync detail** (per Arducam's spec for the 4-channel mode): the lenses
@@ -308,8 +308,8 @@ behind the first (a fraction of a second at the composite frame rate).
 For point-and-shoot subjects that's invisible; for fast motion, expect a
 slight step between views 2 and 3.
 
-Enable the HAT (Raspberry Pi OS Bookworm on a Pi 4, per Arducam's quick
-start at docs.arducam.com):
+Enable the HAT (Raspberry Pi OS Bookworm or Trixie on a Pi 4 - both are
+officially supported, per Arducam's IMX519 wiki at docs.arducam.com):
 
 ```
 sudo nano /boot/firmware/config.txt
@@ -328,6 +328,14 @@ install Arducam's libcamera/libcamera-apps packages with their
 `install_pivariety_pkgs.sh` script (link in their quick start). Then
 check: `rpicam-hub --list-cameras` - it should list exactly one camera
 (`imx519`).
+
+**Trixie note:** trixie is officially supported and the `imx519` overlay
+is confirmed to detect and capture on a Pi 4B running it. The B0388's
+motorized-focus modules get autofocus through Arducam's custom libcamera
+stack, whose trixie support is still settling - if autofocus misbehaves
+on trixie (or the camera isn't seen at all), reflashing with the
+**Bookworm** image is the safe fallback; the kit's quick start is written
+against Bookworm.
 
 `capture4.py` captures that composite frame and splits it into the four
 quadrants - top-left, top-right, bottom-left, bottom-right become views
