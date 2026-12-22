@@ -100,7 +100,8 @@ class WarmCamera:
     def __init__(self, capture_size):
         self.size = list(capture_size) if capture_size else None
         self.cam = None
-        self._af = None        # (continuous, focused, failed) control values
+        self._af = None        # (continuous, focused, failed, scanning, manual)
+        self._good_lens = None  # LensPosition of the last successful lock
         self._open()
 
     def _open(self):
@@ -129,16 +130,19 @@ class WarmCamera:
             self._open()
 
     def _resolve_af_enums(self):
-        """(continuous mode, focused state, failed state) control values,
+        """(continuous, focused, failed, scanning, manual) control values,
         as enums when the libcamera bindings expose them and plain ints
         otherwise (the Raspberry Pi fork uses the standard values)."""
         try:
             from libcamera import controls
             return (controls.AfModeEnum.Continuous,
                     controls.AfStateEnum.Focused,
-                    controls.AfStateEnum.Failed)
+                    controls.AfStateEnum.Failed,
+                    controls.AfStateEnum.Scanning,
+                    controls.AfModeEnum.Manual)
         except Exception:
-            return 2, 2, 3  # AfMode.Continuous / AfState.Focused / Failed
+            # AfMode.Continuous / AfState.Focused / Failed / Scanning / Manual
+            return 2, 2, 3, 1, 0
 
     def _enable_continuous_af(self):
         """Put the lens in continuous autofocus - the mode rpicam-vid
@@ -155,38 +159,67 @@ class WarmCamera:
 
     def _wait_focus(self, budget: float):
         """Wait for the lens to report it is focused, up to `budget`
-        seconds. True = focused, False = ran out of time (captures
-        anyway), None = status unknown (metadata not available)."""
+        seconds - plus one grace round of the same length if the lens is
+        still actively scanning, since locks often land just after the
+        budget runs out. True = focused (the position is remembered),
+        False = gave up, None = status unknown (metadata unavailable)."""
         af = self._af
         t0 = time.time()
+        deadline = t0 + budget
+        granted = False
         state = None
-        while time.time() - t0 < budget:
+        while True:
             try:
-                state = self.cam.capture_metadata().get("AfState")
+                meta = self.cam.capture_metadata()
+                state = meta.get("AfState")
             except Exception:
                 return None
             if state == af[1]:
+                pos = meta.get("LensPosition")
+                if pos is not None:
+                    self._good_lens = pos
                 print(f"  autofocus: locked in {time.time() - t0:.1f}s")
                 return True
             if state == af[2]:
                 print("  autofocus: the lens reports it could not focus")
                 return False
-            time.sleep(0.05)
-        print(f"  autofocus: not locked after {budget:.1f}s "
-              f"(AfState={state}) - capturing anyway")
-        return False
+            now = time.time()
+            if now < deadline:
+                time.sleep(0.05)
+                continue
+            if state == af[3] and not granted:
+                granted = True
+                deadline = now + budget
+                print("  autofocus: still scanning - one more round")
+                continue
+            print(f"  autofocus: not locked after {now - t0:.1f}s "
+                  f"(AfState={state})")
+            return False
 
     def capture(self, out_dir: Path, warmup: float) -> list[Path]:
         """Grab one composite frame and split it into the four quadrant views."""
         t_settle = time.time()
         af = self._wait_focus(warmup) if self._af else None
+        snapped = False
+        if af is False and self._good_lens is not None:
+            # AF could not lock: hold the lens at the position of the
+            # last successful lock for this shot - sharper than
+            # capturing mid-hunt. Continuous AF takes over again after.
+            try:
+                self.cam.set_controls({"AfMode": self._af[4],
+                                       "LensPosition": self._good_lens})
+                snapped = True
+                print(f"  autofocus: holding last good focus "
+                      f"(LensPosition={self._good_lens:.2f}) for this shot")
+            except Exception:
+                pass
         if af is None:
             time.sleep(warmup)  # no autofocus (or no status): plain settle
-        elif af:
+        elif af or snapped:
             # keep the AE / white-balance settle about as long as before
             time.sleep(max(0.0, warmup - (time.time() - t_settle)))
         else:
-            time.sleep(0.2)  # AF spent its budget: brief AE settle
+            time.sleep(0.2)  # nothing to focus on: brief AE settle
         composite = out_dir / "_composite.jpg"  # temp: the HAT's full 2x2 frame
         try:
             self.cam.capture_file(str(composite))
@@ -204,6 +237,11 @@ class WarmCamera:
             return paths
         finally:
             composite.unlink(missing_ok=True)
+            if snapped:
+                try:  # hand the lens back to continuous AF for the next shot
+                    self.cam.set_controls({"AfMode": self._af[0]})
+                except Exception:
+                    pass
 
     def recover(self):
         """Restart the pipeline after a failed capture."""

@@ -355,9 +355,11 @@ rpicam-vid's live preview uses) and, before every shot, waits for the
 lens to report it is locked - the Pi's console prints
 `autofocus: locked in ...`. picamera2 on its own never runs autofocus,
 which is why stills used to come out soft while video looked sharp.
-`capture_warmup` (default `0.7` s) is the budget for that lock plus
-exposure/white-balance settling; if shots come out soft or wrongly
-exposed, raise it - e.g. `"capture_warmup": 1.5` in `config.json`.
+If a lock does not land within `capture_warmup` (default `0.7` s) and
+the lens is still scanning, the code allows one more round; if it
+never locks, the lens is held at the position of the last successful
+lock for that shot. Raise `capture_warmup` if shots come out soft or
+wrongly exposed - e.g. `"capture_warmup": 1.5` in `config.json`.
 
 `camera_daemon.py` keeps the camera open between shots by default
 (`keep_camera_warm: true`), so a button press captures straight away
