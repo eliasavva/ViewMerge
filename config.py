@@ -36,6 +36,7 @@ DEFAULTS = {
     "capture_warmup": 0.7,
     "usb_warmup_frames": 15,
     "capture_size": None,
+    "keep_camera_warm": True,   # daemon: keep the camera open between shots
 
     # --- storage ---
     "shots_dir": "shots",
@@ -66,6 +67,7 @@ DESCRIPTIONS = {
     "capture_warmup": "seconds the camera runs before the shot so exposure settles",
     "usb_warmup_frames": "frames a USB webcam discards before the shot so exposure settles",
     "capture_size": "capture resolution of the HAT's composite frame as [width, height]; null = the kit's native composite (e.g. 4656x3496)",
+    "keep_camera_warm": "daemon: keep the camera open between shots so a button press captures straight away (no re-init per shot); false = re-open the camera for every shot",
     "shots_dir": "folder where each run's photos and GIF are stored",
     "keep_runs": "keep only the newest N runs in shots_dir; 0 = keep everything",
     "pc_url": "address of the desktop receiver, e.g. 'http://192.168.1.25:8080'; null = keep everything on the Pi",

@@ -7,6 +7,9 @@ quad camera HAT captures a single composite frame, which is split into its
 four lens views and merged into one ping-pong GIF (+ MP4 when the "mp4"
 setting is on), stored in shots/.
 
+By default the camera stays open between shots ("keep_camera_warm"), so a
+press captures straight away - no re-initialisation per shot.
+
 Wiring (no resistors needed for the button - internal pull-up is used):
     Shutter button: one leg to GPIO 17 (pin 11), other leg to GND (pin 39)
     Optional LED:   anode (long leg) through a 220-330 ohm resistor to
@@ -47,7 +50,7 @@ except ImportError:
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config as vmconfig  # noqa: E402
-from capture4 import capture_all  # noqa: E402
+from capture4 import WarmCamera, capture_all  # noqa: E402
 from delivery import deliver  # noqa: E402
 from viewmerge import build_gif  # noqa: E402
 
@@ -62,7 +65,23 @@ def prune_old_shots(shots_dir: Path, keep: int) -> None:
         print(f"  pruned old run: {old.name}")
 
 
-def take_picture(cfg: dict, shots_dir: Path, led) -> None:
+def sync_warm_camera(cfg: dict, warm):
+    """Match the kept-warm camera to the keep_camera_warm setting. Called at
+    startup and before every shot (the config is re-read per shot, so the
+    setting can be toggled without a restart)."""
+    if cfg.get("keep_camera_warm", True):
+        if warm is None:
+            try:
+                return WarmCamera(cfg["capture_size"])
+            except Exception as exc:
+                print(f"  WARNING: could not open the camera ({exc})")
+        return warm
+    if warm is not None:
+        warm.close()
+    return None
+
+
+def take_picture(cfg: dict, shots_dir: Path, led, warm) -> None:
     """Capture every camera, merge into a GIF, store, tidy up."""
     out_dir = shots_dir / datetime.now().strftime("%Y-%m-%d_%H%M%S")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -71,7 +90,19 @@ def take_picture(cfg: dict, shots_dir: Path, led) -> None:
         led.on()  # "exposure" indicator while capturing
     t0 = time.time()
     try:
-        paths = capture_all(out_dir, cfg)
+        if warm is not None:
+            warm.set_size(cfg["capture_size"])  # no-op unless capture_size changed
+            paths = warm.capture(out_dir, cfg["capture_warmup"])
+        else:
+            paths = capture_all(out_dir, cfg)
+    except Exception as exc:
+        print(f"  WARNING: capture failed ({exc})")
+        paths = []
+        if warm is not None:
+            try:
+                warm.recover()  # restart the pipeline so the next shot can work
+            except Exception:
+                pass
     finally:
         if led is not None:
             led.off()
@@ -136,6 +167,7 @@ def main() -> None:
 
     button = Button(cfg["button_pin"], pull_up=True, bounce_time=0.3)
     led = LED(cfg["led_pin"]) if cfg["led_pin"] is not None else None
+    warm = sync_warm_camera(cfg, None)
 
     print(f"Settings ({vmconfig.CONFIG_PATH.name}): {vmconfig.summarize(cfg)}")
     print(f"ViewMerge camera ready - press the button on GPIO {cfg['button_pin']} to take a picture.")
@@ -160,9 +192,12 @@ def main() -> None:
                 cfg = new_cfg
                 shots_dir = Path(cfg["shots_dir"])
                 shots_dir.mkdir(parents=True, exist_ok=True)
-            take_picture(cfg, shots_dir, led)
+            warm = sync_warm_camera(cfg, warm)
+            take_picture(cfg, shots_dir, led, warm)
             print("Ready.")
     except KeyboardInterrupt:
+        if warm is not None:
+            warm.close()
         print("Bye.")
 
 

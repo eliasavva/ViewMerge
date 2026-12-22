@@ -66,6 +66,7 @@ Each field is explained by the `_comments` block at the top of the file
 | `capture_warmup` | seconds the camera settles before the shot | `0.7` |
 | `usb_warmup_frames` | frames a USB webcam discards before the shot | `15` |
 | `capture_size` | `[w, h]` composite-frame resolution; `null` = the kit's native composite (4656×3496) | `null` |
+| `keep_camera_warm` | daemon: keep the camera open between shots so a button press captures straight away (no re-init per shot); `false` = re-open the camera for every shot | `true` |
 | `shots_dir` | folder where each run's photos + GIF are stored | `shots` |
 | `keep_runs` | keep only the newest N runs; `0` = keep everything | `0` |
 | `pc_url` | PC receiver address for auto-delivery; `null` = keep on Pi. Set automatically by auto-pairing. | `null` |
@@ -349,6 +350,14 @@ The B0388 modules focus **automatically**; the `capture_warmup` setting
 time to settle before the shot. If the first picture after booting (or
 after a big light change) comes out soft or wrongly exposed, raise it -
 e.g. `"capture_warmup": 1.5` in `config.json`.
+
+`camera_daemon.py` keeps the camera open between shots by default
+(`keep_camera_warm: true`), so a button press captures straight away
+with no re-initialisation. The trade-off: a warm camera may not
+re-converge autofocus between shots, so if shots taken in quick
+succession come out soft, raise `capture_warmup` (the daemon re-reads
+the config before every shot - no restart needed). Set
+`keep_camera_warm: false` to go back to re-opening the camera per shot.
 
 **One-time check - view order:** the code assumes the four quadrants of
 the composite frame map to a straight line of lenses (top-left,

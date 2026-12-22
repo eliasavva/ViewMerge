@@ -89,42 +89,83 @@ def camera_available() -> bool:
         return False
 
 
+class WarmCamera:
+    """The HAT camera, opened once and left running.
+
+    Keeping the pipeline alive between shots skips the re-init per capture
+    and keeps exposure / white balance settled, so the daemon can fire
+    straight away on a button press.
+    """
+
+    def __init__(self, capture_size):
+        self.size = list(capture_size) if capture_size else None
+        self.cam = None
+        self._open()
+
+    def _open(self):
+        self.cam = Picamera2(0)
+        if self.size is None:
+            config = self.cam.create_still_configuration()  # kit's full-res composite mode
+        else:
+            config = self.cam.create_still_configuration(main={"size": tuple(self.size)})
+        self.cam.configure(config)
+        self.cam.start()
+
+    def _close(self):
+        for step in (self.cam.stop, self.cam.close):
+            try:
+                step()
+            except Exception:
+                pass
+
+    def set_size(self, capture_size):
+        """Reconfigure for a new capture_size (config changed between shots)."""
+        size = list(capture_size) if capture_size else None
+        if size != self.size:
+            self._close()
+            self.size = size
+            self._open()
+
+    def capture(self, out_dir: Path, warmup: float) -> list[Path]:
+        """Grab one composite frame and split it into the four quadrant views."""
+        if warmup:
+            time.sleep(warmup)  # let auto-exposure / white balance settle
+        composite = out_dir / "_composite.jpg"  # temp: the HAT's full 2x2 frame
+        try:
+            self.cam.capture_file(str(composite))
+            # Split with Pillow: decode the composite JPEG once, crop the four
+            # quadrants, re-encode at high quality. The temp composite is
+            # removed again - a run folder always holds exactly the 4 views.
+            img = Image.open(composite)
+            img.load()
+            paths: list[Path] = []
+            for name, box in zip(QUADRANTS, quadrant_boxes(*img.size)):
+                path = out_dir / f"cam{len(paths)}.jpg"
+                img.crop(box).save(path, quality=95)
+                paths.append(path)
+                print(f"  captured {name} view -> {path}")
+            return paths
+        finally:
+            composite.unlink(missing_ok=True)
+
+    def recover(self):
+        """Restart the pipeline after a failed capture."""
+        self._close()
+        self._open()
+
+    def close(self):
+        self._close()
+        self.cam = None
+
+
 def capture_all(out_dir: Path, cfg: dict) -> list[Path]:
     """Capture one composite frame from the HAT and split it into the four
     quadrant views. Returns the saved file paths, in view order."""
-    warmup = cfg["capture_warmup"]
-    size = tuple(cfg["capture_size"]) if cfg["capture_size"] else None
-
-    paths: list[Path] = []
-    composite = out_dir / "_composite.jpg"  # temp: the HAT's full 2x2 frame
+    warm = WarmCamera(cfg["capture_size"])
     try:
-        cam = Picamera2(0)
-        if size is None:
-            config = cam.create_still_configuration()  # kit's full-res composite mode
-        else:
-            config = cam.create_still_configuration(main={"size": size})
-        cam.configure(config)
-        cam.start()
-        time.sleep(warmup)  # let auto-exposure / white balance settle
-        cam.capture_file(str(composite))
-        cam.stop()
-        cam.close()
-
-        # Split with Pillow: decode the composite JPEG once, crop the four
-        # quadrants, re-encode at high quality. The temp composite is
-        # removed again - a run folder always holds exactly the 4 views.
-        img = Image.open(composite)
-        img.load()
-        for name, box in zip(QUADRANTS, quadrant_boxes(*img.size)):
-            path = out_dir / f"cam{len(paths)}.jpg"
-            img.crop(box).save(path, quality=95)
-            paths.append(path)
-            print(f"  captured {name} view -> {path}")
-    except Exception as exc:
-        print(f"  WARNING: capture failed ({exc})")
+        return warm.capture(out_dir, cfg["capture_warmup"])
     finally:
-        composite.unlink(missing_ok=True)
-    return paths
+        warm.close()
 
 
 def main() -> None:
@@ -168,7 +209,11 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     t0 = time.time()
-    paths = capture_all(out_dir, cfg)
+    try:
+        paths = capture_all(out_dir, cfg)
+    except Exception as exc:
+        print(f"  WARNING: capture failed ({exc})")
+        paths = []
     print(f"Captured {len(paths)} photo(s) in {time.time() - t0:.1f}s -> {out_dir}")
 
     if len(paths) < 2:
