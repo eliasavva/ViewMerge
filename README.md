@@ -140,6 +140,10 @@ Windows PC and **double-click it**. No install, no browser, no console:
 - runs the receiver in the background, so the Pi can upload to it - with
   auto-pairing (below) the Pi learns this on its own; the status bar still
   shows the address for manual setups;
+- **Take picture** button fires the Pi's shutter over the LAN (POST
+  `/capture` to its library server) - the exact same shot the physical
+  button takes, warm camera included; the run syncs in automatically a
+  moment later;
 - **Sync from Pi** button pulls the Pi's whole library (anything the PC is
   missing) on demand - with `--pi` set, it also checks automatically every
   10 seconds, so new shots appear by themselves;
@@ -358,6 +362,11 @@ re-converge autofocus between shots, so if shots taken in quick
 succession come out soft, raise `capture_warmup` (the daemon re-reads
 the config before every shot - no restart needed). Set
 `keep_camera_warm: false` to go back to re-opening the camera per shot.
+
+The daemon also listens for a remote shutter: the app's **Take picture**
+button (or `curl -X POST http://<pi-ip>:8091/capture`) triggers exactly
+the same warm-camera shot as the physical button - handy for testing
+focus settings from your PC.
 
 **One-time check - view order:** the code assumes the four quadrants of
 the composite frame map to a straight line of lenses (top-left,

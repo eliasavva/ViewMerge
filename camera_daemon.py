@@ -5,7 +5,8 @@ camera_daemon.py - run ViewMerge like a real camera on a Raspberry Pi.
 One press of a physical shutter button = one "picture": the synchronized
 quad camera HAT captures a single composite frame, which is split into its
 four lens views and merged into one ping-pong GIF (+ MP4 when the "mp4"
-setting is on), stored in shots/.
+setting is on), stored in shots/. A "Take picture" button in the PC app
+(or POST /capture) triggers the same shot over the LAN.
 
 By default the camera stays open between shots ("keep_camera_warm"), so a
 press captures straight away - no re-initialisation per shot.
@@ -39,6 +40,7 @@ Run options:
 import argparse
 import shutil
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -156,21 +158,46 @@ def main() -> None:
     shots_dir = Path(cfg["shots_dir"])
     shots_dir.mkdir(parents=True, exist_ok=True)
 
+    # one shared "shutter" signal: the physical button and POST /capture
+    # (from the PC app) both set it; the main loop below waits for it
+    shot = threading.Event()
+
+    def remote_capture():
+        """Trigger used by the library server's POST /capture. Returns
+        True when a shot was already queued/in progress."""
+        if shot.is_set():
+            return True
+        shot.set()
+        return False
+
     if cfg.get("serve_port"):
         from pi_server import local_ip, start_server, start_discovery
         if start_server(shots_dir, cfg["serve_port"],
                         allow_delete=bool(cfg.get("allow_remote_delete", True)),
-                        allow_config=bool(cfg.get("allow_remote_config", True))):
+                        allow_config=bool(cfg.get("allow_remote_config", True)),
+                        on_capture=remote_capture):
             print(f"PC sync: library server at http://{local_ip()}:{cfg['serve_port']}")
+            print("  the PC app can also shoot remotely (POST /capture)")
             start_discovery(cfg["serve_port"])
             print("  auto-pairing: the PC app finds this Pi by itself on the LAN")
 
     button = Button(cfg["button_pin"], pull_up=True, bounce_time=0.3)
+
+    def watch_button():
+        """Forward physical button presses onto the shared shutter signal."""
+        while True:
+            button.wait_for_press()
+            shot.set()
+
+    threading.Thread(target=watch_button, daemon=True,
+                     name="vm-shutter-button").start()
+
     led = LED(cfg["led_pin"]) if cfg["led_pin"] is not None else None
     warm = sync_warm_camera(cfg, None)
 
     print(f"Settings ({vmconfig.CONFIG_PATH.name}): {vmconfig.summarize(cfg)}")
-    print(f"ViewMerge camera ready - press the button on GPIO {cfg['button_pin']} to take a picture.")
+    print(f"ViewMerge camera ready - press the button on GPIO {cfg['button_pin']} "
+          "or POST /capture to take a picture.")
     print(f"Storing runs in: {shots_dir.resolve()}   (Ctrl+C to quit)")
 
     def fresh_config():
@@ -185,7 +212,8 @@ def main() -> None:
 
     try:
         while True:
-            button.wait_for_press()
+            shot.wait()
+            shot.clear()
             print(f"[{datetime.now():%H:%M:%S}] Shutter pressed - capturing...")
             new_cfg = fresh_config()
             if new_cfg is not None:

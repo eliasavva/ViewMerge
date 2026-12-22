@@ -169,6 +169,7 @@ class _Server(ThreadingHTTPServer):
     shots_dir: Path            # resolved runs folder
     allow_delete: bool         # honour POST /delete/<run>
     allow_config: bool         # honour GET/POST /api/config
+    on_capture = None          # callable -> POST /capture queues a shot
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -269,6 +270,8 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             if path == "/api/config":
                 self._save_config()
+            elif path == "/capture":
+                self._queue_capture()
             elif path.startswith("/delete/"):
                 self._delete_run(path[len("/delete/"):])
             else:
@@ -328,6 +331,22 @@ class _Handler(BaseHTTPRequestHandler):
             "config": new_cfg,
         })
 
+    def _queue_capture(self) -> None:
+        """POST /capture - queue one shot on the camera daemon. The daemon
+        owns the camera (and the shutter button), so the trigger lives here
+        and the main loop picks it up; a standalone server has no camera."""
+        trigger = getattr(self.server, "on_capture", None)
+        if trigger is None:
+            self._fail(503, "no camera daemon behind this server - "
+                            "start camera_daemon.py to shoot remotely")
+            return
+        # consume the (empty) request body so HTTP/1.1 keep-alive stays sane
+        self._body()
+        busy = trigger()
+        print("capture requested from the PC app"
+              + (" (a shot was already in progress)" if busy else ""))
+        self._json({"ok": True, "queued": True, "busy": bool(busy)})
+
     def _delete_run(self, quoted: str) -> None:
         if not self.server.allow_delete:
             self._fail(403, "deleting runs on the Pi is disabled "
@@ -348,10 +367,11 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def start_server(shots_dir, port: int, allow_delete: bool = True,
-                 allow_config: bool = True):
+                 allow_config: bool = True, on_capture=None):
     """Start the library server in a daemon thread. Returns the server
     object, or None when the port could not be bound (never fatal: the
-    daemon keeps shooting without sync)."""
+    daemon keeps shooting without sync). `on_capture` (a callable taking
+    no arguments) enables POST /capture - see camera_daemon.py."""
     try:
         server = _Server(("", int(port)), _Handler)
     except OSError as exc:
@@ -360,6 +380,7 @@ def start_server(shots_dir, port: int, allow_delete: bool = True,
     server.shots_dir = Path(shots_dir).resolve()
     server.allow_delete = bool(allow_delete)
     server.allow_config = bool(allow_config)
+    server.on_capture = on_capture
     threading.Thread(target=server.serve_forever, daemon=True,
                      name="vm-library-server").start()
     return server

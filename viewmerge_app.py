@@ -30,6 +30,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1079,6 +1080,7 @@ class App(ctk.CTk):
         self._last_pi = None
         self._filter = "all"                   # gallery filter: all / pi / pc
         self._clearing = False                 # "Clear Pi" is running
+        self._taking_picture = False           # a remote shutter POST is in flight
         self._syncing = False
         self._sync_error = None
         self._notice = None
@@ -1120,6 +1122,8 @@ class App(ctk.CTk):
                      font=ctk.CTkFont(size=24, weight="bold")).pack(side="left")
         ctk.CTkButton(header, text="Sync from Pi", width=110,
                       command=self.on_sync).pack(side="right")
+        ctk.CTkButton(header, text="Take picture", width=110,
+                      command=self.on_take_picture).pack(side="right", padx=(0, 8))
         ctk.CTkButton(header, text="Clear Pi", width=90, fg_color="#7a2e2e",
                       hover_color="#994040",
                       command=self.on_clear_pi).pack(side="right", padx=(0, 8))
@@ -1367,6 +1371,43 @@ class App(ctk.CTk):
                 text="No Pi configured - start with:  viewmerge_app.py --pi http://<pi-ip>:8091")
             return
         self._start_sync()
+
+    def on_take_picture(self) -> None:
+        """Ask the Pi's camera daemon (via its library server) to shoot -
+        the same shot the physical button would take, warm camera included."""
+        if not self.pi_url:
+            self.status.configure(
+                text="No Pi configured - use the Pi button to connect one")
+            self._last_status = None
+            return
+        if self._taking_picture:
+            return
+        self._taking_picture = True
+        self._notice = None
+
+        def worker():
+            try:
+                req = urllib.request.Request(
+                    f"{self.pi_url.rstrip('/')}/capture", method="POST")
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    reply = json.loads(r.read().decode("utf-8"))
+                if reply.get("busy"):
+                    self._notice = ("Pi is already taking a picture - "
+                                    "this press was ignored")
+                else:
+                    self._notice = "picture requested - it will sync in shortly"
+            except urllib.error.HTTPError as exc:
+                try:
+                    msg = json.loads(exc.read().decode("utf-8")).get("error", str(exc))
+                except Exception:
+                    msg = str(exc)
+                self._notice = f"the Pi refused the shutter: {msg}"
+            except Exception as exc:
+                self._notice = f"could not reach the Pi: {exc}"
+            finally:
+                self._taking_picture = False
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def on_clear_pi(self) -> None:
         """Delete every run from the Pi - the PC keeps its copies."""
