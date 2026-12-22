@@ -1076,7 +1076,8 @@ class App(ctk.CTk):
         self.pi_url = pi_url
         self.port = port
         self.server_ok = server_ok
-        self._cards: dict[str, RunCard] = {}   # run name -> card (kept, never rebuilt)
+        self._cards: dict[str, RunCard] = {}   # run name -> card (rebuilt only when its files change)
+        self._card_sigs: dict[str, tuple] = {}  # run name -> (gif, mp4, photos) it was built from
         self._empty_lbl = None
         self._last_status = None               # only touch widgets when text changes
         self._last_pi = None
@@ -1214,6 +1215,7 @@ class App(ctk.CTk):
         for name in list(self._cards):
             if name not in names:
                 card = self._cards.pop(name)
+                self._card_sigs.pop(name, None)
                 card.stop()
                 card.destroy()
 
@@ -1248,17 +1250,25 @@ class App(ctk.CTk):
             self._empty_lbl.grid(row=0, column=0, pady=60)
 
         # add new cards / update existing ones in place / reposition -
-        # existing cards are NEVER rebuilt, so nothing flashes.
+        # cards are rebuilt only when the run's files actually change
+        # (e.g. the GIF/MP4 arrive after the photos were synced first),
+        # so nothing flashes during normal polling.
         # filtered-out cards are hidden, not destroyed.
         row = 0
         for name, gif, mp4, photos in runs:
             on_pi = bool(self._pi_runs) and name in self._pi_runs
+            sig = (gif, mp4, tuple(photos))
             card = self._cards.get(name)
+            if card is not None and self._card_sigs.get(name) != sig:
+                card.stop()               # new files on disk: rebuild the card
+                card.destroy()
+                card = None
             if card is None:
                 card = RunCard(self.gallery, name, gif, photos,
                                on_delete=self.on_delete_run, on_pi=on_pi,
                                mp4=mp4)
                 self._cards[name] = card
+                self._card_sigs[name] = sig
             else:
                 card.set_on_pi(on_pi)
             if passes(name):
@@ -1326,6 +1336,7 @@ class App(ctk.CTk):
             card.stop()
             card.destroy()
         self._cards.clear()
+        self._card_sigs.clear()
         if self._empty_lbl is not None:
             self._empty_lbl.destroy()
             self._empty_lbl = None
