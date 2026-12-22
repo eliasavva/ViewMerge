@@ -326,7 +326,7 @@ statement in `config.txt` - a leftover `dtoverlay=` line for another
 camera does the same.) If the stock camera stack still doesn't see it,
 install Arducam's libcamera/libcamera-apps packages with their
 `install_pivariety_pkgs.sh` script (link in their quick start). Then
-check: `rpicam-hub --list-cameras` - it should list exactly one camera
+check: `rpicam-still --list-cameras` - it should list exactly one camera
 (`imx519`).
 
 **Trixie note:** trixie is officially supported and the `imx519` overlay

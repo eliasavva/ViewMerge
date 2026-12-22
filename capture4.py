@@ -25,7 +25,7 @@ options override it.
 
 Setup: enable the HAT (Arducam B0388: camera_auto_detect=0 and
 dtoverlay=imx519 in /boot/firmware/config.txt), reboot, then check that
-it is seen as one camera: rpicam-hub --list-cameras
+it is seen as one camera: rpicam-still --list-cameras
 
 Requires: sudo apt install python3-picamera2 python3-pil
 """
@@ -160,7 +160,7 @@ def main() -> None:
         sys.exit(
             "No camera found.\n"
             "Check the HAT's ribbon cable, and that its device-tree overlay is\n"
-            "enabled in /boot/firmware/config.txt. Debug with: rpicam-hub --list-cameras"
+            "enabled in /boot/firmware/config.txt. Debug with: rpicam-still --list-cameras"
         )
     print("Found the quad camera HAT (camera 0).")
 
