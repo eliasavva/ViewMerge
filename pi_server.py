@@ -105,7 +105,7 @@ def _check(key: str, v):
         if v not in ("pingpong", "linear"):
             raise ValueError("order must be 'pingpong' or 'linear'")
         return v
-    if key in ("align_views", "align_crop", "mp4",
+    if key in ("align_views", "align_crop", "mp4", "keep_camera_warm",
                "allow_remote_delete", "allow_remote_config"):
         if not isinstance(v, bool):
             raise ValueError(f"{key} must be true or false")

@@ -844,6 +844,8 @@ class PiConfigDialog(ctk.CTkToplevel):
         ("Capture", "capture_size", "Capture size", "size", "empty = sensor native, e.g. 1920x1080"),
         ("Capture", "capture_warmup", "CSI warm-up (s)", "float", "exposure settle time"),
         ("Capture", "usb_warmup_frames", "USB warm-up (frames)", "int", "frames discarded"),
+        ("Capture", "keep_camera_warm", "Keep camera warm", "bool",
+         "on = button captures straight away; off = re-open camera every shot (slower, safer focus)"),
         ("Storage & sync", "shots_dir", "Shots folder", "str", "folder on the Pi"),
         ("Storage & sync", "keep_runs", "Keep newest runs", "int", "0 = keep everything"),
         ("Storage & sync", "pc_url", "PC receiver URL", "url", "empty = runs stay on the Pi"),
