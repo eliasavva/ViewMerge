@@ -349,19 +349,23 @@ quadrants - top-left, top-right, bottom-left, bottom-right become views
 sweeps the viewpoint back and forth across the line. They are stored as
 `cam0.jpg` … `cam3.jpg` in the run folder.
 
-The B0388 modules focus **automatically**; the `capture_warmup` setting
-(default `0.7` s) is what gives autofocus, exposure and white balance
-time to settle before the shot. If the first picture after booting (or
-after a big light change) comes out soft or wrongly exposed, raise it -
-e.g. `"capture_warmup": 1.5` in `config.json`.
+The B0388 modules have **autofocus**, which the capture code triggers
+explicitly before every shot and waits for (the Pi's console prints
+`autofocus: focused in ...`). picamera2 - unlike rpicam-vid's live
+preview - never runs autofocus on its own, so without this the lens
+stays wherever it last was and the photos come out soft while video
+looks fine. `capture_warmup` (default `0.7` s) is the budget for that
+focus sweep plus exposure/white-balance settling; raise it if a shot
+comes out soft or wrongly exposed - e.g. `"capture_warmup": 1.5` in
+`config.json`.
 
 `camera_daemon.py` keeps the camera open between shots by default
 (`keep_camera_warm: true`), so a button press captures straight away
-with no re-initialisation. The trade-off: a warm camera may not
-re-converge autofocus between shots, so if shots taken in quick
-succession come out soft, raise `capture_warmup` (the daemon re-reads
-the config before every shot - no restart needed). Set
-`keep_camera_warm: false` to go back to re-opening the camera per shot.
+with no re-initialisation. Every shot still runs a fresh autofocus
+cycle, so warm and cold shots should be equally sharp; if they aren't,
+raise `capture_warmup` (the daemon re-reads the config before every
+shot - no restart needed). Set `keep_camera_warm: false` to go back to
+re-opening the camera per shot.
 
 The daemon also listens for a remote shutter: the app's **Take picture**
 button (or `curl -X POST http://<pi-ip>:8091/capture`) triggers exactly

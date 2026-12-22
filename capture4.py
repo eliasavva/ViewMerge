@@ -126,10 +126,58 @@ class WarmCamera:
             self.size = size
             self._open()
 
+    def _autofocus(self, budget: float):
+        """Run one autofocus cycle and wait for the lens to settle.
+        picamera2 never touches autofocus on its own - without this the
+        lens stays wherever it was and the photos come out soft (live
+        preview looks fine because rpicam-vid runs continuous AF).
+        Returns True when the lens reports focus, False when it did not
+        converge within `budget` seconds, None when this camera exposes
+        no autofocus at all."""
+        try:
+            if "AfMode" not in self.cam.camera_controls:
+                return None
+            from libcamera import controls
+            mode = controls.AfModeEnum.Autofocus
+            trigger = controls.AfTriggerEnum.Start
+            focused = controls.AfStateEnum.Focused
+            failed = controls.AfStateEnum.Failed
+        except Exception:
+            # no python enums (old libcamera bindings): the values from
+            # Arducam's B0388 docs for the Raspberry Pi's libcamera fork
+            mode, trigger, focused, failed = 1, 0, 2, 3
+        try:
+            self.cam.set_controls({"AfMode": mode, "AfTrigger": trigger})
+        except Exception as exc:
+            print(f"  autofocus unavailable ({exc})")
+            return None
+        t0 = time.time()
+        while time.time() - t0 < budget:
+            try:
+                state = self.cam.capture_metadata().get("AfState")
+            except Exception:
+                return None
+            if state == focused:
+                print(f"  autofocus: focused in {time.time() - t0:.1f}s")
+                return True
+            if state == failed:
+                print("  autofocus: the lens reports it could not focus")
+                return False
+            time.sleep(0.05)
+        print(f"  autofocus: not converged after {budget:.1f}s - capturing anyway")
+        return False
+
     def capture(self, out_dir: Path, warmup: float) -> list[Path]:
         """Grab one composite frame and split it into the four quadrant views."""
-        if warmup:
-            time.sleep(warmup)  # let auto-exposure / white balance settle
+        t_settle = time.time()
+        af = self._autofocus(warmup)
+        if af is None:
+            time.sleep(warmup)  # no autofocus control: plain settle time
+        elif af:
+            # keep the AE / white-balance settle about as long as before
+            time.sleep(max(0.0, warmup - (time.time() - t_settle)))
+        else:
+            time.sleep(0.2)  # AF spent its budget: brief AE settle
         composite = out_dir / "_composite.jpg"  # temp: the HAT's full 2x2 frame
         try:
             self.cam.capture_file(str(composite))

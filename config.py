@@ -64,7 +64,7 @@ DESCRIPTIONS = {
     "align_max_shift": "alignment tolerance as a fraction of image width (e.g. 0.3 = 30%); a view needing a bigger shift is considered a mismatch and left unaligned",
     "align_crop": "crop frames to the region they all still cover (same aspect ratio, centred) so alignment doesn't leave a coloured bar on one edge; the GIF comes out slightly smaller; false = keep the bar and fill it with the edge colour",
     "mp4": "also write flipbook.mp4 (H.264) next to every GIF - full colour, no 256-colour limit, ~7x smaller, plays in browsers and phones; needs imageio-ffmpeg installed (pip install imageio-ffmpeg), the GIF is built either way",
-    "capture_warmup": "seconds the camera runs before the shot so exposure settles",
+    "capture_warmup": "seconds budgeted before the shot for autofocus to converge and exposure to settle",
     "usb_warmup_frames": "frames a USB webcam discards before the shot so exposure settles",
     "capture_size": "capture resolution of the HAT's composite frame as [width, height]; null = the kit's native composite (e.g. 4656x3496)",
     "keep_camera_warm": "daemon: keep the camera open between shots so a button press captures straight away (no re-init per shot); false = re-open the camera for every shot",

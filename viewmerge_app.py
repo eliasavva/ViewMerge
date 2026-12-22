@@ -842,7 +842,7 @@ class PiConfigDialog(ctk.CTkToplevel):
         ("GIF output", "align_crop", "Crop to overlap", "bool", "cut off the bars alignment would leave"),
         ("GIF output", "mp4", "Also write MP4", "bool", "H.264 next to the GIF; needs imageio-ffmpeg on the Pi"),
         ("Capture", "capture_size", "Capture size", "size", "empty = sensor native, e.g. 1920x1080"),
-        ("Capture", "capture_warmup", "CSI warm-up (s)", "float", "exposure settle time"),
+        ("Capture", "capture_warmup", "CSI warm-up (s)", "float", "AF + exposure settle time"),
         ("Capture", "usb_warmup_frames", "USB warm-up (frames)", "int", "frames discarded"),
         ("Capture", "keep_camera_warm", "Keep camera warm", "bool",
          "on = button captures straight away; off = re-open camera every shot (slower, safer focus)"),
