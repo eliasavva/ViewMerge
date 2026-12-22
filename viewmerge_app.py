@@ -200,6 +200,21 @@ def save_settings(data: dict) -> None:
 # --------------------------------------------------------------------------
 # background receiver (the Pi uploads here) - stores raw bytes, full res
 # --------------------------------------------------------------------------
+def _atomic_replace(src: Path, dest: Path) -> None:
+    """Rename src onto dest, retrying briefly: Windows refuses to replace a
+    file another thread still holds open (a GIF mid-decode), and the gallery
+    polls every couple of seconds while uploads land - it must never see a
+    half-written file."""
+    for _ in range(20):
+        try:
+            os.replace(src, dest)
+            return
+        except PermissionError:
+            time.sleep(0.25)
+    src.unlink(missing_ok=True)
+    raise PermissionError(f"could not replace {dest.name} - file busy")
+
+
 class Receiver(BaseHTTPRequestHandler):
     inbox: Path = Path("received")
 
@@ -248,14 +263,16 @@ class Receiver(BaseHTTPRequestHandler):
         except ValueError:
             length = 0
         p.parent.mkdir(parents=True, exist_ok=True)
-        remaining = length
-        with open(p, "wb") as fh:                 # raw bytes -> full resolution
+        tmp = p.with_name(p.name + ".part")       # finish out of sight: the
+        remaining = length                        # gallery must never read
+        with open(tmp, "wb") as fh:               # a half-written file
             while remaining > 0:
                 chunk = self.rfile.read(min(65536, remaining))
                 if not chunk:
                     break
                 fh.write(chunk)
                 remaining -= len(chunk)
+        _atomic_replace(tmp, p)
         self._send(201, b"ok")
 
     def log_message(self, fmt, *args):
@@ -350,7 +367,9 @@ def sync_from_pi(pi_url: str, inbox: Path, skip=frozenset()) -> int:
                 if run["run"] in skip:
                     break               # tombstoned while this file was downloading
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(data)
+                tmp = dest.with_name(dest.name + ".part")
+                tmp.write_bytes(data)
+                _atomic_replace(tmp, dest)   # never a half-written file on disk
                 with total_lock:
                     total += 1
         except Exception as exc:
@@ -452,6 +471,9 @@ class GifPreview(ctk.CTkLabel):
             mtime = path.stat().st_mtime
         except OSError:
             mtime = None
+        self._key = key
+        self._mtime = mtime
+        self._retries = 0
         cached = _FRAME_CACHE.get(key)
         if cached and cached[0] == mtime:
             self._frames, self._durations = cached[1], cached[2]
@@ -492,6 +514,13 @@ class GifPreview(ctk.CTkLabel):
 
     def _apply(self, frames, durations):
         if self._stopped:
+            return
+        if not frames and self._retries < 5:
+            # unreadable - usually a still-arriving upload; try again in a
+            # couple of seconds before settling on "(no gif)"
+            self._retries += 1
+            self.configure(text="(loading...)")
+            self.after(2000, lambda: decode_submit(self._load, self._key, self._mtime))
             return
         self._frames = frames
         self._durations = durations
