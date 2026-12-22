@@ -28,6 +28,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -263,16 +264,30 @@ class Receiver(BaseHTTPRequestHandler):
         except ValueError:
             length = 0
         p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_name(p.name + ".part")       # finish out of sight: the
-        remaining = length                        # gallery must never read
-        with open(tmp, "wb") as fh:               # a half-written file
-            while remaining > 0:
-                chunk = self.rfile.read(min(65536, remaining))
-                if not chunk:
-                    break
-                fh.write(chunk)
-                remaining -= len(chunk)
-        _atomic_replace(tmp, p)
+        # A unique temp name per upload: the app's own sync pull and the Pi's
+        # push can write the same file at the same time, and a shared fixed
+        # ".part" name would let two writers interleave into one corrupted
+        # file. Also: an upload that does not deliver all its bytes is never
+        # committed - a truncated GIF must never reach the gallery.
+        fd, tmp_name = tempfile.mkstemp(dir=str(p.parent), prefix=p.name + ".",
+                                        suffix=".part")
+        tmp = Path(tmp_name)
+        remaining = length
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    remaining -= len(chunk)
+            if remaining > 0:                     # sender dropped the connection
+                raise OSError(f"incomplete upload ({remaining} bytes missing)")
+            _atomic_replace(tmp, p)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            self._send(500, b"upload failed")
+            return
         self._send(201, b"ok")
 
     def log_message(self, fmt, *args):
@@ -367,9 +382,19 @@ def sync_from_pi(pi_url: str, inbox: Path, skip=frozenset()) -> int:
                 if run["run"] in skip:
                     break               # tombstoned while this file was downloading
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                tmp = dest.with_name(dest.name + ".part")
-                tmp.write_bytes(data)
-                _atomic_replace(tmp, dest)   # never a half-written file on disk
+                # unique temp name per writer: the push receiver may be
+                # writing this same file at the same moment
+                fd, tmp_name = tempfile.mkstemp(dir=str(dest.parent),
+                                                prefix=dest.name + ".",
+                                                suffix=".part")
+                tmp = Path(tmp_name)
+                try:
+                    with os.fdopen(fd, "wb") as fh:
+                        fh.write(data)
+                    _atomic_replace(tmp, dest)
+                except Exception:
+                    tmp.unlink(missing_ok=True)
+                    raise
                 with total_lock:
                     total += 1
         except Exception as exc:
@@ -474,6 +499,8 @@ class GifPreview(ctk.CTkLabel):
         self._key = key
         self._mtime = mtime
         self._retries = 0
+        self._stable_fails = 0                # failed decodes of an unchanged file
+        self._last_sig: tuple | None = None   # (size, mtime) seen on last check
         cached = _FRAME_CACHE.get(key)
         if cached and cached[0] == mtime:
             self._frames, self._durations = cached[1], cached[2]
@@ -498,8 +525,11 @@ class GifPreview(ctk.CTkLabel):
                 im.seek(im.tell() + 1)
         except EOFError:
             pass  # normal end of an animated GIF - keep the frames we loaded
-        except (OSError, ValueError):
-            frames = []  # genuinely unreadable file
+        except Exception:
+            # unreadable or corrupt file - PIL raises whatever it likes
+            # (OSError, ValueError, SyntaxError...): always reach _apply so
+            # the retry logic gets a chance to run
+            frames = []
         finally:
             if im is not None:
                 im.close()  # release the file handle (Windows locks open files)
@@ -512,16 +542,43 @@ class GifPreview(ctk.CTkLabel):
         except Exception:
             pass  # widget already destroyed
 
+    def _file_sig(self):
+        try:
+            st = self.path.stat()
+            return (st.st_size, st.st_mtime_ns)
+        except OSError:
+            return None
+
     def _apply(self, frames, durations):
         if self._stopped:
             return
-        if not frames and self._retries < 5:
-            # unreadable - usually a still-arriving upload; try again in a
-            # couple of seconds before settling on "(no gif)"
+        if not frames:
+            # Not readable YET. A full-res GIF is tens of MB and takes tens
+            # of seconds to arrive over WiFi, so keep re-checking every 2 s
+            # instead of giving up early - that is what used to leave cards
+            # stuck on "(no gif)" until the app was restarted. While the
+            # file is still changing (upload in progress) be patient for up
+            # to ~2 minutes; once it sits unchanged and still unreadable it
+            # is genuinely corrupt - give up after a few more tries.
+            sig = self._file_sig()
+            if sig != self._last_sig:
+                self._last_sig = sig       # file changed: upload in progress
+                self._stable_fails = 0
+            else:
+                self._stable_fails += 1
             self._retries += 1
-            self.configure(text="(loading...)")
-            self.after(2000, lambda: decode_submit(self._load, self._key, self._mtime))
-            return
+            if self._stable_fails < 5 and self._retries <= 60:
+                self.configure(text="(loading...)")
+
+                def _retry():
+                    if not self._stopped:
+                        try:
+                            self._mtime = self.path.stat().st_mtime
+                        except OSError:
+                            pass
+                        decode_submit(self._load, self._key, self._mtime)
+                self.after(2000, _retry)
+                return
         self._frames = frames
         self._durations = durations
         self._tick()
@@ -544,7 +601,14 @@ class GifPreview(ctk.CTkLabel):
         if self._stopped:
             return
         if not self._frames:
-            self.configure(text="(no gif)", width=self._width, height=120)
+            # show the on-disk size too: "(no gif, 0 KB)" means a file that
+            # never fully arrived, a big size means a corrupt one
+            try:
+                kb = self.path.stat().st_size // 1024
+                text = f"(no gif, {kb} KB)"
+            except OSError:
+                text = "(no gif)"
+            self.configure(text=text, width=self._width, height=120)
             return
         if not self._visible():
             self._after = self.after(400, self._tick)   # off-screen: just wait
@@ -582,8 +646,8 @@ class PhotoThumb(ctk.CTkLabel):
                 im.draft("RGB", (size * 2, size * 2))   # fast JPEG downscale decode
                 im.thumbnail((size, size), Image.LANCZOS)
                 thumb = im.convert("RGB")
-        except (OSError, ValueError):
-            return
+        except Exception:
+            return  # unreadable / corrupt file: keep the "?" placeholder
         try:
             self.after(0, lambda: self._show(thumb))
         except Exception:
