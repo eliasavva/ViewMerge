@@ -354,10 +354,11 @@ explicitly before every shot and waits for (the Pi's console prints
 `autofocus: focused in ...`). picamera2 - unlike rpicam-vid's live
 preview - never runs autofocus on its own, so without this the lens
 stays wherever it last was and the photos come out soft while video
-looks fine. `capture_warmup` (default `0.7` s) is the budget for that
-focus sweep plus exposure/white-balance settling; raise it if a shot
-comes out soft or wrongly exposed - e.g. `"capture_warmup": 1.5` in
-`config.json`.
+looks fine. If the single focus sweep doesn't lock, the code falls
+back to continuous AF (the mode rpicam-vid uses) for another round.
+`capture_warmup` (default `0.7` s) is the budget for each sweep plus
+exposure/white-balance settling; raise it if a shot comes out soft or
+wrongly exposed - e.g. `"capture_warmup": 1.5` in `config.json`.
 
 `camera_daemon.py` keeps the camera open between shots by default
 (`keep_camera_warm: true`), so a button press captures straight away

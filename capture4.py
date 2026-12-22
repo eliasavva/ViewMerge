@@ -127,44 +127,75 @@ class WarmCamera:
             self._open()
 
     def _autofocus(self, budget: float):
-        """Run one autofocus cycle and wait for the lens to settle.
+        """Focus the lens before a shot, and wait for it.
         picamera2 never touches autofocus on its own - without this the
         lens stays wherever it was and the photos come out soft (live
         preview looks fine because rpicam-vid runs continuous AF).
-        Returns True when the lens reports focus, False when it did not
-        converge within `budget` seconds, None when this camera exposes
-        no autofocus at all."""
+        First try one single-shot cycle; if that fails or runs out of
+        budget, hand over to continuous AF - the mode the HAT's live
+        video focuses fine with - for another budget. Returns True when
+        the lens reports focus, False when neither sweep locked, None
+        when this camera exposes no autofocus at all."""
         try:
             if "AfMode" not in self.cam.camera_controls:
                 return None
             from libcamera import controls
-            mode = controls.AfModeEnum.Autofocus
+            single = controls.AfModeEnum.Autofocus
+            continuous = controls.AfModeEnum.Continuous
+            manual = controls.AfModeEnum.Manual
             trigger = controls.AfTriggerEnum.Start
             focused = controls.AfStateEnum.Focused
             failed = controls.AfStateEnum.Failed
         except Exception:
             # no python enums (old libcamera bindings): the values from
             # Arducam's B0388 docs for the Raspberry Pi's libcamera fork
-            mode, trigger, focused, failed = 1, 0, 2, 3
+            single, continuous, manual = 1, 2, 0
+            trigger, focused, failed = 0, 2, 3
+
+        def current_state():
+            try:
+                return self.cam.capture_metadata().get("AfState")
+            except Exception:
+                return None
+
+        def wait_for(states, deadline):
+            """Poll until AfState is in `states`; the deadline's state
+            is returned when time runs out."""
+            while time.time() < deadline:
+                s = current_state()
+                if s is None:
+                    return None
+                if s in states:
+                    return s
+                time.sleep(0.05)
+            return current_state()
+
+        t0 = time.time()
         try:
-            self.cam.set_controls({"AfMode": mode, "AfTrigger": trigger})
+            self.cam.set_controls({"AfMode": single, "AfTrigger": trigger})
         except Exception as exc:
             print(f"  autofocus unavailable ({exc})")
             return None
-        t0 = time.time()
-        while time.time() - t0 < budget:
-            try:
-                state = self.cam.capture_metadata().get("AfState")
-            except Exception:
-                return None
-            if state == focused:
-                print(f"  autofocus: focused in {time.time() - t0:.1f}s")
-                return True
-            if state == failed:
-                print("  autofocus: the lens reports it could not focus")
-                return False
-            time.sleep(0.05)
-        print(f"  autofocus: not converged after {budget:.1f}s - capturing anyway")
+        s = wait_for((focused, failed), t0 + budget)
+        if s == focused:
+            print(f"  autofocus: focused in {time.time() - t0:.1f}s")
+            return True
+        print(f"  autofocus: single sweep did not lock (AfState={s})"
+              " - trying continuous AF")
+        try:
+            self.cam.set_controls({"AfMode": continuous})
+        except Exception:
+            return False
+        s = wait_for((focused,), time.time() + budget)
+        try:
+            # park the lens (stop it hunting while the camera waits warm)
+            self.cam.set_controls({"AfMode": manual})
+        except Exception:
+            pass
+        if s == focused:
+            print(f"  autofocus: focused (continuous) in {time.time() - t0:.1f}s")
+            return True
+        print(f"  autofocus: not converged (AfState={s}) - capturing anyway")
         return False
 
     def capture(self, out_dir: Path, warmup: float) -> list[Path]:
