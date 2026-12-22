@@ -10,9 +10,10 @@ GIF with viewmerge.py: the four lenses are mounted in a line, so the
 default order (1-2-3-4-3-2) sweeps the viewpoint back and forth across
 the line.
 
-The four lenses are hardware-synchronised, so all views come from the same
-instant. The HAT shows up as ONE camera on the Pi's single CSI port (no mux
-board needed - a Pi 4B is enough).
+The four lenses are synchronised in pairs (views 1-2 and views 3-4 each
+capture at the same instant; the second pair comes one frame behind the
+first, per Arducam's B0388 spec). The HAT shows up as ONE camera on the
+Pi's single CSI port (no mux board needed - a Pi 4B is enough).
 
 Run on the Raspberry Pi (Raspberry Pi OS with picamera2):
     python3 capture4.py                  # capture 4 photos + make <run>_flipbook.gif
@@ -22,9 +23,9 @@ Run on the Raspberry Pi (Raspberry Pi OS with picamera2):
 Defaults (speed, resolution, storage) come from config.json; command-line
 options override it.
 
-Setup: enable the HAT per the kit's instructions (device-tree overlay in
-/boot/firmware/config.txt), reboot, then check that it is seen as one
-camera: libcamera-hub --list-cameras
+Setup: enable the HAT (Arducam B0388: camera_auto_detect=0 and
+dtoverlay=imx519 in /boot/firmware/config.txt), reboot, then check that
+it is seen as one camera: rpicam-hub --list-cameras
 
 Requires: sudo apt install python3-picamera2 python3-pil
 """
@@ -54,9 +55,11 @@ import config as vmconfig  # noqa: E402
 from delivery import deliver  # noqa: E402
 from viewmerge import build_gif  # noqa: E402
 
-# The HAT's four quadrants in GIF view order (views 1-4). The lenses are
-# mounted in a line, mapped onto the quadrants in this order, so the views
-# sweep left-to-right and the default ping-pong order looks natural.
+# The HAT's four quadrants in GIF view order (views 1-4). ASSUMPTION:
+# the lenses are mounted in a line, mapped onto the quadrants in this
+# order, so the views sweep left-to-right. Verify with a test capture
+# (README, "Raspberry Pi camera setup"); if the sweep jumps around,
+# reorder this tuple to match the hardware.
 QUADRANTS = ("top-left", "top-right", "bottom-left", "bottom-right")
 
 
@@ -157,7 +160,7 @@ def main() -> None:
         sys.exit(
             "No camera found.\n"
             "Check the HAT's ribbon cable, and that its device-tree overlay is\n"
-            "enabled in /boot/firmware/config.txt. Debug with: libcamera-hub --list-cameras"
+            "enabled in /boot/firmware/config.txt. Debug with: rpicam-hub --list-cameras"
         )
     print("Found the quad camera HAT (camera 0).")
 

@@ -1,10 +1,11 @@
 # ViewMerge
 
 A 4-lens "point-and-shoot camera" built around a synchronized quad-camera
-HAT: one shutter press captures all four lenses at the same instant (the
-HAT combines them into a single 2×2 composite frame, which the script splits
-into four views) and merges them into one animated GIF that ping-pongs
-between the views (1→2→3→4→3→2).
+HAT (confirmed hardware: **Arducam B0388** CamArray HAT + four **IMX519**
+16 MP autofocus modules): one shutter press captures the four lenses into
+a single 2×2 composite frame (the HAT synchronises them in pairs), which
+the script splits into four views, and merges them into one animated GIF
+that ping-pongs between the views (1→2→3→4→3→2).
 
 | File | What it does |
 |---|---|
@@ -53,7 +54,7 @@ Each field is explained by the `_comments` block at the top of the file
 
 | Key | What it does | Default |
 |---|---|---|
-| `duration` | seconds each GIF frame is shown (speed) | `0.5` |
+| `duration` | seconds each GIF frame is shown (speed) | `0.2` |
 | `gif_width` | GIF width in px; `null` = camera native resolution | `null` |
 | `max_gif_width` | hard cap on GIF width in px; `null` = no cap | `null` |
 | `loop` | how many times the GIF plays; `0` = forever | `0` |
@@ -293,21 +294,69 @@ sudo apt install python3-picamera2 python3-gpiozero python3-pil
 
 ### 2. Synchronized quad camera HAT (one CSI cable, four lenses)
 
-The kit combines its four lenses into a single 2×2 composite frame
+Confirmed hardware: the **Arducam B0388** kit - a CamArray HAT with four
+**IMX519** 16 MP autofocus camera modules. The HAT combines its four
+lenses into a single 2×2 composite frame
 (4656 × 3496 - each lens sees 2328 × 1748, ~4 MP per view) and presents
-itself as **one** camera on the Pi's single CSI port, so a Pi 4B is all you
-need - no mux board. The four lenses are hardware-synchronised, so every
-view comes from the same instant.
+itself as **one** camera on the Pi's single CSI port, so a Pi 4B (4 GB -
+confirmed working) is all you need - no mux board.
 
-Enable the HAT per the kit's instructions (a device-tree overlay in
-`/boot/firmware/config.txt`), reboot, then check:
-`libcamera-hub --list-cameras` - it should list exactly one camera.
+**Sync detail** (per Arducam's spec for the 4-channel mode): the lenses
+are synchronised *in pairs* - views 1-2 capture at exactly the same
+instant and views 3-4 likewise, but the second pair comes one frame
+behind the first (a fraction of a second at the composite frame rate).
+For point-and-shoot subjects that's invisible; for fast motion, expect a
+slight step between views 2 and 3.
+
+Enable the HAT (Raspberry Pi OS Bookworm on a Pi 4, per Arducam's quick
+start at docs.arducam.com):
+
+```
+sudo nano /boot/firmware/config.txt
+# Find the line  camera_auto_detect=1  and update it to:
+camera_auto_detect=0
+# Find the line: [all], add this under it:
+dtoverlay=imx519
+# Save, then reboot.
+```
+
+(`camera_auto_detect=0` matters: left at `1` it competes with the manual
+overlay and the camera disappears. Keep **exactly one** camera-enabling
+statement in `config.txt` - a leftover `dtoverlay=` line for another
+camera does the same.) If the stock camera stack still doesn't see it,
+install Arducam's libcamera/libcamera-apps packages with their
+`install_pivariety_pkgs.sh` script (link in their quick start). Then
+check: `rpicam-hub --list-cameras` - it should list exactly one camera
+(`imx519`).
 
 `capture4.py` captures that composite frame and splits it into the four
 quadrants - top-left, top-right, bottom-left, bottom-right become views
-1-4 of the GIF. The four lenses are mounted in a line, so the default
-ping-pong order (1→2→3→4→3→2) sweeps the viewpoint back and forth across
-the line. They are stored as `cam0.jpg` … `cam3.jpg` in the run folder.
+1-4 of the GIF. The four lenses are assumed to be mounted in a line
+(see the check below), so the default ping-pong order (1→2→3→4→3→2)
+sweeps the viewpoint back and forth across the line. They are stored as
+`cam0.jpg` … `cam3.jpg` in the run folder.
+
+The B0388 modules focus **automatically**; the `capture_warmup` setting
+(default `0.7` s) is what gives autofocus, exposure and white balance
+time to settle before the shot. If the first picture after booting (or
+after a big light change) comes out soft or wrongly exposed, raise it -
+e.g. `"capture_warmup": 1.5` in `config.json`.
+
+**One-time check - view order:** the code assumes the four quadrants of
+the composite frame map to a straight line of lenses (top-left,
+top-right, bottom-left, bottom-right = views 1-4), so the ping-pong GIF
+sweeps the viewpoint smoothly from one end to the other. Verify this
+with a test shot aimed at something with clear depth:
+
+```
+python3 capture4.py --no-gif
+```
+
+then open `cam0.jpg` … `cam3.jpg` from the new run folder. The subject
+should slide steadily in one direction from cam0 to cam3. If it jumps
+around or doubles back, reorder the `QUADRANTS` tuple at the top of
+`capture4.py` to match what you see (it's just the four quadrant names -
+each one becomes the next GIF view in turn) and re-run to confirm.
 
 ### 3. Shutter button wiring
 
