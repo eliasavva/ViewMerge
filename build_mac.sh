@@ -12,11 +12,18 @@ echo "== ViewMerge macOS build =="
 have_tk() { "$1" -c "import tkinter" >/dev/null 2>&1; }
 
 PY=""
+PYNUM=""
 for c in python3 /opt/homebrew/bin/python3 /usr/local/bin/python3 \
          /Library/Frameworks/Python.framework/Versions/*/bin/python3; do
-    if command -v "$c" >/dev/null 2>&1 && have_tk "$c"; then
+    command -v "$c" >/dev/null 2>&1 || continue
+    have_tk "$c" || continue
+    num="$("$c" -c 'import sys; print("%02d%02d" % sys.version_info[:2])' \
+           2>/dev/null)" || continue
+    # keep the NEWEST python that has Tk - the code also runs on 3.9, but
+    # newer interpreters get current library wheels and fewer surprises
+    if [ -z "$PYNUM" ] || [ "$num" -gt "$PYNUM" ]; then
+        PYNUM="$num"
         PY="$c"
-        break
     fi
 done
 

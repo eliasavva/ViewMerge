@@ -17,6 +17,11 @@ subnet with plain unicast TCP connects - those work almost everywhere.
 Standard library only.
 """
 
+# Keep annotations lazy (strings) so the "X | None" syntax below also runs
+# on Python 3.9 - eager evaluation of that syntax needs Python 3.10+, and
+# the macOS build script may pick a 3.9 interpreter.
+from __future__ import annotations
+
 import json
 import socket
 import threading

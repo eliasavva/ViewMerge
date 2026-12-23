@@ -12,6 +12,10 @@ Defaults come from config.json (same folder); command-line options
 override it. Requires Pillow:  pip install pillow
 """
 
+# Lazy annotations: the "X | None" syntax used below needs Python 3.10+
+# when evaluated eagerly; this keeps the file runnable on Python 3.9.
+from __future__ import annotations
+
 import argparse
 import sys
 from pathlib import Path

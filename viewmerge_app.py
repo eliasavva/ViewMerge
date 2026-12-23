@@ -21,6 +21,11 @@ Package (macOS):   bash build_mac.sh    (must be run on a Mac)
 Package (Linux):   bash build_linux.sh  (must be run on a Linux machine)
 """
 
+# Lazy annotations: the "X | None" syntax used below needs Python 3.10+
+# when evaluated eagerly; this keeps the app runnable on Python 3.9
+# (the macOS build script may pick a 3.9 interpreter).
+from __future__ import annotations
+
 import argparse
 import json
 import os
