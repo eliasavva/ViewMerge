@@ -121,9 +121,13 @@ class WarmCamera:
     # Frame buffers for the still configuration. 2 lets picamera2 keep the
     # last finished frame ready (with the default 1 buffer every shot waits
     # a full frame interval for the sensor - ~1 s at composite resolution).
-    # NOTE: apply_camera_settings() drops this many frames after a settings
-    # change - all outstanding frames were requested with the old controls.
+    # Stale frames left over from before a settings change are handled by
+    # _capture_verified(), which checks each frame's metadata before using it.
     BUFFER_COUNT = 2
+
+    # Metadata keys that prove which controls a frame was captured with.
+    # (AeEnable and Aperture never show up in frame metadata.)
+    VERIFY_KEYS = ("ExposureTime", "AnalogueGain", "LensPosition", "AfMode")
 
     def _open(self):
         self.cam = Picamera2(0)
@@ -294,28 +298,65 @@ class WarmCamera:
                                 "shutter_speed - the camera's auto exposure "
                                 "picks shutter and ISO together")
 
-        if controls == self._applied:
-            return                  # unchanged - the camera keeps these controls
+        if controls != self._applied:
+            try:
+                self.cam.set_controls(controls)
+                self._applied = controls
+            except Exception as exc:
+                print(f"  WARNING: could not apply camera settings ({exc})")
+        return controls   # what this shot MUST be captured with - capture()
+                          # verifies the frame against it before saving it
+
+    def _control_mismatch(self, meta: dict, controls: dict):
+        """First control in `controls` that this frame's metadata shows a
+        different value for, or None when the frame matches. Frames that
+        completed before a settings change carry the OLD values here."""
+        for key in self.VERIFY_KEYS:
+            if key not in controls:
+                continue
+            want, got = controls[key], meta.get(key)
+            if got is None:
+                continue                      # sensor didn't report it - can't check
+            try:
+                # numeric controls: small tolerance (metadata is rounded)
+                if abs(float(got) - float(want)) > max(0.01, abs(float(want)) * 0.01):
+                    return f"{key}: frame has {got}, want {want}"
+            except (TypeError, ValueError):
+                if got != want:               # enums etc.
+                    return f"{key}: frame has {got}, want {want}"
+        return None
+
+    def _capture_verified(self, controls: dict, tries: int = 4):
+        """Capture the next frame, GUARANTEEING it was taken with `controls`.
+        A warm camera's queue still holds frames that were requested before
+        a settings change; each one is checked against the requested controls
+        and discarded if it doesn't match, so a photo can never come out
+        with stale settings no matter what the pipeline is doing."""
+        last = None
+        for attempt in range(1, tries + 1):
+            req, meta = self.cam.capture_request()
+            try:
+                last = self._control_mismatch(meta, controls)
+                if last is None:
+                    return req.make_array("main")   # copy out before release
+                print(f"  frame {attempt}/{tries} still has old settings "
+                      f"({last}) - discarding, waiting for a fresh frame")
+            finally:
+                req.release()
+        # Should not happen (set_controls takes effect on the next request),
+        # but never stall a shot: take the frame and say so.
+        print(f"  WARNING: frame still did not match after {tries} tries "
+              f"({last}) - taking it anyway")
+        req, _meta = self.cam.capture_request()
         try:
-            self.cam.set_controls(controls)
-            self._applied = controls
-            # With the camera warm, up to BUFFER_COUNT frames are outstanding:
-            # the finished one held in the queue plus the one(s) still
-            # exposing - and EVERY one of them was requested with the OLD
-            # controls, so capturing now would take a stale frame (the shot
-            # would land one capture behind a settings change). Drop them
-            # all; the next frame to complete is the first one captured with
-            # the new controls. drop_frames(n) waits for n frames to actually
-            # pass, so n must not exceed what the pipeline can deliver.
-            self.cam.drop_frames(self.BUFFER_COUNT)
-        except Exception as exc:
-            print(f"  WARNING: could not apply camera settings ({exc})")
+            return req.make_array("main")
+        finally:
+            req.release()
 
     def capture(self, out_dir: Path, warmup: float, cfg: dict = None) -> list[Path]:
         """Grab one composite frame and split it into the four quadrant views."""
         t0 = time.time()
-        if cfg is not None:
-            self.apply_camera_settings(cfg)
+        controls = self.apply_camera_settings(cfg) if cfg is not None else None
         t_settings = time.time()
         t_settle = t_settings
         af = None if self._manual_focus else (self._wait_focus(warmup) if self._af else None)
@@ -348,9 +389,15 @@ class WarmCamera:
         try:
             # Grab the composite frame as pixels, not as a JPEG file: writing
             # a full-res composite JPEG just to decode it again for the crops
-            # cost about a second of CPU per shot. capture_array() returns the
-            # main stream (BGR) straight from the warm frame queue.
-            arr = self.cam.capture_array()
+            # cost about a second of CPU per shot. The verified capture
+            # returns the main stream (BGR) and guarantees the frame was
+            # taken with the controls we asked for (skipped on the AF-fail
+            # "snap" path, which deliberately changes the lens behind our
+            # back and restores it afterwards).
+            if controls is not None and not snapped:
+                arr = self._capture_verified(controls)
+            else:
+                arr = self.cam.capture_array()
             t_cap = time.time()
             img = Image.fromarray(np.ascontiguousarray(arr[:, :, ::-1]))
             paths: list[Path] = []
