@@ -329,6 +329,7 @@ class WarmCamera:
         composite = out_dir / "_composite.jpg"  # temp: the HAT's full 2x2 frame
         try:
             self.cam.capture_file(str(composite))
+            t_cap = time.time()
             # Split with Pillow: decode the composite JPEG once, crop the four
             # quadrants, re-encode at high quality. The temp composite is
             # removed again - a run folder always holds exactly the 4 views.
@@ -340,9 +341,11 @@ class WarmCamera:
                 img.crop(box).save(path, quality=95)
                 paths.append(path)
                 print(f"  captured {name} view -> {path}")
+            t_split = time.time()
             print(f"  timing: settings {t_settings - t0:.2f}s + "
                   f"settle {t_frame - t_settings:.2f}s + "
-                  f"frame {time.time() - t_frame:.2f}s per shot")
+                  f"capture {t_cap - t_frame:.2f}s + "
+                  f"split {t_split - t_cap:.2f}s per shot")
             return paths
         finally:
             composite.unlink(missing_ok=True)
