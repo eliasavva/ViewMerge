@@ -113,6 +113,7 @@ class WarmCamera:
         self._good_lens = None  # LensPosition of the last successful lock
         self._manual_focus = None  # focus_distance in m, when manually focused
         self._warned = set()     # setting names we already warned about
+        self._applied = None     # controls last sent to the camera (None = none)
         self._open()
 
     def _open(self):
@@ -123,6 +124,7 @@ class WarmCamera:
             config = self.cam.create_still_configuration(main={"size": tuple(self.size)})
         self.cam.configure(config)
         self.cam.start()
+        self._applied = None     # configure() reset the camera's controls
         self._af = self._enable_continuous_af()
 
     def _close(self):
@@ -282,16 +284,21 @@ class WarmCamera:
                                 "shutter_speed - the camera's auto exposure "
                                 "picks shutter and ISO together")
 
+        if controls == self._applied:
+            return                  # unchanged - the camera keeps these controls
         try:
             self.cam.set_controls(controls)
+            self._applied = controls
         except Exception as exc:
             print(f"  WARNING: could not apply camera settings ({exc})")
 
     def capture(self, out_dir: Path, warmup: float, cfg: dict = None) -> list[Path]:
         """Grab one composite frame and split it into the four quadrant views."""
+        t0 = time.time()
         if cfg is not None:
             self.apply_camera_settings(cfg)
-        t_settle = time.time()
+        t_settings = time.time()
+        t_settle = t_settings
         af = None if self._manual_focus else (self._wait_focus(warmup) if self._af else None)
         snapped = False
         if af is False and self._good_lens is not None:
@@ -307,12 +314,18 @@ class WarmCamera:
             except Exception:
                 pass
         if af is None:
-            time.sleep(warmup)  # no autofocus (or no status): plain settle
+            if self._manual_focus and (cfg or {}).get("shutter_speed") is not None:
+                # focus and exposure are both manual - nothing can drift,
+                # so only a short settle before grabbing the frame
+                time.sleep(0.2)
+            else:
+                time.sleep(warmup)  # plain settle (auto exposure still on)
         elif af or snapped:
             # keep the AE / white-balance settle about as long as before
             time.sleep(max(0.0, warmup - (time.time() - t_settle)))
         else:
             time.sleep(0.2)  # nothing to focus on: brief AE settle
+        t_frame = time.time()
         composite = out_dir / "_composite.jpg"  # temp: the HAT's full 2x2 frame
         try:
             self.cam.capture_file(str(composite))
@@ -327,6 +340,9 @@ class WarmCamera:
                 img.crop(box).save(path, quality=95)
                 paths.append(path)
                 print(f"  captured {name} view -> {path}")
+            print(f"  timing: settings {t_settings - t0:.2f}s + "
+                  f"settle {t_frame - t_settings:.2f}s + "
+                  f"frame {time.time() - t_frame:.2f}s per shot")
             return paths
         finally:
             composite.unlink(missing_ok=True)
@@ -335,6 +351,7 @@ class WarmCamera:
                     self.cam.set_controls({"AfMode": self._af[0]})
                 except Exception:
                     pass
+                self._applied = None  # controls changed behind our back
 
     def recover(self):
         """Restart the pipeline after a failed capture."""
