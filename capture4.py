@@ -267,7 +267,9 @@ class WarmCamera:
                                     f"using the fallback ISO {ISO_FALLBACK}")
                     gain = ISO_FALLBACK / ISO_PER_GAIN
                 if "AnalogueGain" in available:
-                    lo, hi = available["AnalogueGain"]
+                    # camera_controls values are (min, max, default) tuples
+                    lo = float(available["AnalogueGain"][0])
+                    hi = float(available["AnalogueGain"][1])
                     if not (lo <= gain <= hi):
                         self._warn_once("iso", f"ISO {iso} needs gain {gain:.1f}, "
                                         f"outside this camera's range "
