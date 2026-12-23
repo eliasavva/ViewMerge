@@ -291,9 +291,11 @@ class WarmCamera:
             self._applied = controls
             # The running pipeline keeps handing out frames that already
             # completed with the OLD controls (picamera2 holds the last
-            # completed request). Drop them, or the shot is the first one
-            # with the NEW settings and lands one capture late.
-            self.cam.drop_frames(999)
+            # completed request). Drop it, or the shot is the first one with
+            # the NEW settings and lands one capture late. Exactly 1 frame -
+            # drop_frames(n) waits for n frames to actually pass, so a big
+            # number here would stall the shot (this queue holds at most one).
+            self.cam.drop_frames(1)
         except Exception as exc:
             print(f"  WARNING: could not apply camera settings ({exc})")
 
