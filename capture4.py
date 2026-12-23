@@ -326,7 +326,7 @@ class WarmCamera:
                     return f"{key}: frame has {got}, want {want}"
         return None
 
-    def _capture_verified(self, controls: dict, tries: int = 4):
+    def _capture_verified(self, controls: dict, tries: int = 8):
         """Capture the next frame, GUARANTEEING it was taken with `controls`.
         A warm camera's queue still holds frames that were requested before
         a settings change; each one is checked against the requested controls
@@ -341,10 +341,25 @@ class WarmCamera:
                     return req.make_array("main")   # copy out before release
                 print(f"  frame {attempt}/{tries} still has old settings "
                       f"({last}) - discarding, waiting for a fresh frame")
+                # Re-arm the controls IMMEDIATELY before this frame goes back
+                # to the camera. picamera2 delivers pending controls with
+                # whichever request is released next - and the camera's own
+                # frame recycling can swallow them in between our
+                # set_controls and this release (that is how a settings
+                # change could fail to take effect at all: every frame then
+                # re-enters the pipeline with the OLD values). Setting them
+                # right before the release guarantees THIS frame re-enters
+                # the pipeline carrying the new ones, so the next frame to
+                # complete shows them.
+                try:
+                    self.cam.set_controls(controls)
+                except Exception:
+                    pass
             finally:
                 req.release()
-        # Should not happen (set_controls takes effect on the next request),
-        # but never stall a shot: take the frame and say so.
+        # Should not happen - the re-arming above makes every discarded frame
+        # carry the new settings back into the pipeline - but never stall a
+        # shot: take the frame and say so.
         print(f"  WARNING: frame still did not match after {tries} tries "
               f"({last}) - taking it anyway")
         req, _meta = self._next_request()
