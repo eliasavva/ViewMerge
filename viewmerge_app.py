@@ -722,7 +722,7 @@ class PhotoThumb(ctk.CTkLabel):
             self.configure(image=ctk.CTkImage(light_image=im, dark_image=im,
                                               size=im.size), text="")
         except Exception:
-            pass
+            pass  # widget already destroyed
 
 
 class RunCard(ctk.CTkFrame):
@@ -730,6 +730,7 @@ class RunCard(ctk.CTkFrame):
                  on_delete=None, on_pi: bool = False, mp4: Path | None = None):
         super().__init__(master, corner_radius=12, fg_color="#1c1f2b")
         self.run_name = run_name
+        self.photos = list(photos)     # lets refresh() spot a still-growing run
         self._on_delete = on_delete
         self._gif: GifPreview | None = None
         self._mp4_btn = None               # "Open MP4" button, once it exists
@@ -757,13 +758,17 @@ class RunCard(ctk.CTkFrame):
             self._pc_btn.pack(side="left")
             self.set_on_pi(on_pi)
 
+        # columnspan=2: the photo row must also use the space under the
+        # delete buttons - with the GIF preview taking column 0, column 1
+        # alone is too narrow for 4 thumbnails and the last one gets cut off
         row = ctk.CTkFrame(self, fg_color="transparent")
-        row.grid(row=1, column=1, sticky="w", padx=(0, 12))
+        row.grid(row=1, column=1, columnspan=2, sticky="w", padx=(0, 12))
         for p in photos:
             PhotoThumb(row, p).pack(side="left", padx=(0, 6))
 
         bottom = ctk.CTkFrame(self, fg_color="transparent")
-        bottom.grid(row=2, column=1, sticky="w", padx=(0, 12), pady=(2, 12))
+        bottom.grid(row=2, column=1, columnspan=2, sticky="w",
+                    padx=(0, 12), pady=(2, 12))
         self._bottom = bottom
         if mp4 is not None:
             self._mp4_btn = ctk.CTkButton(bottom, text="Open MP4", width=86,
@@ -1441,6 +1446,13 @@ class App(ctk.CTk):
         for name, gif, mp4, photos in runs:
             on_pi = bool(self._pi_runs) and name in self._pi_runs
             card = self._cards.get(name)
+            if card is not None and card.photos != photos:
+                # the run was carded while a sync was still downloading its
+                # photos: rebuild so the missing thumbnails appear
+                card.stop()
+                card.destroy()
+                self._cards.pop(name, None)
+                card = None
             if card is None:
                 card = RunCard(self.gallery, name, gif, photos,
                                on_delete=self.on_delete_run, on_pi=on_pi,
