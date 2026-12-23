@@ -18,3 +18,8 @@ merged_*.gif
 
 # transient files
 *.tmp
+
+# test artifacts (fake-Pi runs, local app settings)
+shots_fake/
+viewmerge_app.json
+
