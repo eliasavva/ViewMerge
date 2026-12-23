@@ -28,7 +28,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.error
@@ -201,21 +200,6 @@ def save_settings(data: dict) -> None:
 # --------------------------------------------------------------------------
 # background receiver (the Pi uploads here) - stores raw bytes, full res
 # --------------------------------------------------------------------------
-def _atomic_replace(src: Path, dest: Path) -> None:
-    """Rename src onto dest, retrying briefly: Windows refuses to replace a
-    file another thread still holds open (a GIF mid-decode), and the gallery
-    polls every couple of seconds while uploads land - it must never see a
-    half-written file."""
-    for _ in range(20):
-        try:
-            os.replace(src, dest)
-            return
-        except PermissionError:
-            time.sleep(0.25)
-    src.unlink(missing_ok=True)
-    raise PermissionError(f"could not replace {dest.name} - file busy")
-
-
 class Receiver(BaseHTTPRequestHandler):
     inbox: Path = Path("received")
 
@@ -264,30 +248,14 @@ class Receiver(BaseHTTPRequestHandler):
         except ValueError:
             length = 0
         p.parent.mkdir(parents=True, exist_ok=True)
-        # A unique temp name per upload: the app's own sync pull and the Pi's
-        # push can write the same file at the same time, and a shared fixed
-        # ".part" name would let two writers interleave into one corrupted
-        # file. Also: an upload that does not deliver all its bytes is never
-        # committed - a truncated GIF must never reach the gallery.
-        fd, tmp_name = tempfile.mkstemp(dir=str(p.parent), prefix=p.name + ".",
-                                        suffix=".part")
-        tmp = Path(tmp_name)
         remaining = length
-        try:
-            with os.fdopen(fd, "wb") as fh:
-                while remaining > 0:
-                    chunk = self.rfile.read(min(65536, remaining))
-                    if not chunk:
-                        break
-                    fh.write(chunk)
-                    remaining -= len(chunk)
-            if remaining > 0:                     # sender dropped the connection
-                raise OSError(f"incomplete upload ({remaining} bytes missing)")
-            _atomic_replace(tmp, p)
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            self._send(500, b"upload failed")
-            return
+        with open(p, "wb") as fh:                 # raw bytes -> full resolution
+            while remaining > 0:
+                chunk = self.rfile.read(min(65536, remaining))
+                if not chunk:
+                    break
+                fh.write(chunk)
+                remaining -= len(chunk)
         self._send(201, b"ok")
 
     def log_message(self, fmt, *args):
@@ -382,19 +350,7 @@ def sync_from_pi(pi_url: str, inbox: Path, skip=frozenset()) -> int:
                 if run["run"] in skip:
                     break               # tombstoned while this file was downloading
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                # unique temp name per writer: the push receiver may be
-                # writing this same file at the same moment
-                fd, tmp_name = tempfile.mkstemp(dir=str(dest.parent),
-                                                prefix=dest.name + ".",
-                                                suffix=".part")
-                tmp = Path(tmp_name)
-                try:
-                    with os.fdopen(fd, "wb") as fh:
-                        fh.write(data)
-                    _atomic_replace(tmp, dest)
-                except Exception:
-                    tmp.unlink(missing_ok=True)
-                    raise
+                dest.write_bytes(data)
                 with total_lock:
                     total += 1
         except Exception as exc:
@@ -496,11 +452,6 @@ class GifPreview(ctk.CTkLabel):
             mtime = path.stat().st_mtime
         except OSError:
             mtime = None
-        self._key = key
-        self._mtime = mtime
-        self._retries = 0
-        self._stable_fails = 0                # failed decodes of an unchanged file
-        self._last_sig: tuple | None = None   # (size, mtime) seen on last check
         cached = _FRAME_CACHE.get(key)
         if cached and cached[0] == mtime:
             self._frames, self._durations = cached[1], cached[2]
@@ -525,11 +476,8 @@ class GifPreview(ctk.CTkLabel):
                 im.seek(im.tell() + 1)
         except EOFError:
             pass  # normal end of an animated GIF - keep the frames we loaded
-        except Exception:
-            # unreadable or corrupt file - PIL raises whatever it likes
-            # (OSError, ValueError, SyntaxError...): always reach _apply so
-            # the retry logic gets a chance to run
-            frames = []
+        except (OSError, ValueError):
+            frames = []  # genuinely unreadable file
         finally:
             if im is not None:
                 im.close()  # release the file handle (Windows locks open files)
@@ -542,43 +490,9 @@ class GifPreview(ctk.CTkLabel):
         except Exception:
             pass  # widget already destroyed
 
-    def _file_sig(self):
-        try:
-            st = self.path.stat()
-            return (st.st_size, st.st_mtime_ns)
-        except OSError:
-            return None
-
     def _apply(self, frames, durations):
         if self._stopped:
             return
-        if not frames:
-            # Not readable YET. A full-res GIF is tens of MB and takes tens
-            # of seconds to arrive over WiFi, so keep re-checking every 2 s
-            # instead of giving up early - that is what used to leave cards
-            # stuck on "(no gif)" until the app was restarted. While the
-            # file is still changing (upload in progress) be patient for up
-            # to ~2 minutes; once it sits unchanged and still unreadable it
-            # is genuinely corrupt - give up after a few more tries.
-            sig = self._file_sig()
-            if sig != self._last_sig:
-                self._last_sig = sig       # file changed: upload in progress
-                self._stable_fails = 0
-            else:
-                self._stable_fails += 1
-            self._retries += 1
-            if self._stable_fails < 5 and self._retries <= 60:
-                self.configure(text="(loading...)")
-
-                def _retry():
-                    if not self._stopped:
-                        try:
-                            self._mtime = self.path.stat().st_mtime
-                        except OSError:
-                            pass
-                        decode_submit(self._load, self._key, self._mtime)
-                self.after(2000, _retry)
-                return
         self._frames = frames
         self._durations = durations
         self._tick()
@@ -601,14 +515,7 @@ class GifPreview(ctk.CTkLabel):
         if self._stopped:
             return
         if not self._frames:
-            # show the on-disk size too: "(no gif, 0 KB)" means a file that
-            # never fully arrived, a big size means a corrupt one
-            try:
-                kb = self.path.stat().st_size // 1024
-                text = f"(no gif, {kb} KB)"
-            except OSError:
-                text = "(no gif)"
-            self.configure(text=text, width=self._width, height=120)
+            self.configure(text="(no gif)", width=self._width, height=120)
             return
         if not self._visible():
             self._after = self.after(400, self._tick)   # off-screen: just wait
@@ -646,8 +553,8 @@ class PhotoThumb(ctk.CTkLabel):
                 im.draft("RGB", (size * 2, size * 2))   # fast JPEG downscale decode
                 im.thumbnail((size, size), Image.LANCZOS)
                 thumb = im.convert("RGB")
-        except Exception:
-            return  # unreadable / corrupt file: keep the "?" placeholder
+        except (OSError, ValueError):
+            return
         try:
             self.after(0, lambda: self._show(thumb))
         except Exception:
@@ -1169,8 +1076,7 @@ class App(ctk.CTk):
         self.pi_url = pi_url
         self.port = port
         self.server_ok = server_ok
-        self._cards: dict[str, RunCard] = {}   # run name -> card (rebuilt only when its files change)
-        self._card_sigs: dict[str, tuple] = {}  # run name -> (gif, mp4, photos) it was built from
+        self._cards: dict[str, RunCard] = {}   # run name -> card (kept, never rebuilt)
         self._empty_lbl = None
         self._last_status = None               # only touch widgets when text changes
         self._last_pi = None
@@ -1181,6 +1087,7 @@ class App(ctk.CTk):
         self._sync_error = None
         self._notice = None
         self._resync_pending = False         # a delete just happened: sync again
+        self._rebuild_pending = False        # "Sync from Pi": rebuild every card afterwards
         self._pi_runs = None                  # set of run names on the Pi (None = unknown)
         self._autosync_on = False
         # runs deliberately deleted on this PC: never re-fetched by sync
@@ -1308,7 +1215,6 @@ class App(ctk.CTk):
         for name in list(self._cards):
             if name not in names:
                 card = self._cards.pop(name)
-                self._card_sigs.pop(name, None)
                 card.stop()
                 card.destroy()
 
@@ -1343,25 +1249,17 @@ class App(ctk.CTk):
             self._empty_lbl.grid(row=0, column=0, pady=60)
 
         # add new cards / update existing ones in place / reposition -
-        # cards are rebuilt only when the run's files actually change
-        # (e.g. the GIF/MP4 arrive after the photos were synced first),
-        # so nothing flashes during normal polling.
+        # existing cards are NEVER rebuilt, so nothing flashes.
         # filtered-out cards are hidden, not destroyed.
         row = 0
         for name, gif, mp4, photos in runs:
             on_pi = bool(self._pi_runs) and name in self._pi_runs
-            sig = (gif, mp4, tuple(photos))
             card = self._cards.get(name)
-            if card is not None and self._card_sigs.get(name) != sig:
-                card.stop()               # new files on disk: rebuild the card
-                card.destroy()
-                card = None
             if card is None:
                 card = RunCard(self.gallery, name, gif, photos,
                                on_delete=self.on_delete_run, on_pi=on_pi,
                                mp4=mp4)
                 self._cards[name] = card
-                self._card_sigs[name] = sig
             else:
                 card.set_on_pi(on_pi)
             if passes(name):
@@ -1429,7 +1327,6 @@ class App(ctk.CTk):
             card.stop()
             card.destroy()
         self._cards.clear()
-        self._card_sigs.clear()
         if self._empty_lbl is not None:
             self._empty_lbl.destroy()
             self._empty_lbl = None
@@ -1465,6 +1362,17 @@ class App(ctk.CTk):
         if self._resync_pending and not self._syncing:
             self._resync_pending = False
             self._start_sync()
+        # "Sync from Pi" was pressed: once no sync is in flight any more,
+        # tear every card down (and drop the decoded-frame cache) so the
+        # refresh below rebuilds the whole gallery from the files on disk -
+        # the same state the app boots into
+        if self._rebuild_pending and not self._syncing:
+            self._rebuild_pending = False
+            for card in self._cards.values():
+                card.stop()
+                card.destroy()
+            self._cards.clear()
+            _FRAME_CACHE.clear()
         try:
             self.refresh()
         finally:
@@ -1476,6 +1384,11 @@ class App(ctk.CTk):
             self.status.configure(
                 text="No Pi configured - start with:  viewmerge_app.py --pi http://<pi-ip>:8091")
             return
+        # a manual sync is also a full refresh: once any running sync has
+        # landed, every card is torn down and rebuilt from scratch - exactly
+        # what starting the app does - so late GIFs are decoded again instead
+        # of sticking on "(no gif)"
+        self._rebuild_pending = True
         self._start_sync()
 
     def on_take_picture(self) -> None:
