@@ -334,7 +334,7 @@ class WarmCamera:
         with stale settings no matter what the pipeline is doing."""
         last = None
         for attempt in range(1, tries + 1):
-            req, meta = self.cam.capture_request()
+            req, meta = self._next_request()
             try:
                 last = self._control_mismatch(meta, controls)
                 if last is None:
@@ -347,11 +347,20 @@ class WarmCamera:
         # but never stall a shot: take the frame and say so.
         print(f"  WARNING: frame still did not match after {tries} tries "
               f"({last}) - taking it anyway")
-        req, _meta = self.cam.capture_request()
+        req, _meta = self._next_request()
         try:
             return req.make_array("main")
         finally:
             req.release()
+
+    def _next_request(self):
+        """(request, metadata) of the next completed frame, on either picamera2
+        API: upstream returns a (request, metadata) tuple, the Raspberry Pi
+        apt package returns the request alone (metadata via get_metadata())."""
+        result = self.cam.capture_request()
+        if isinstance(result, tuple):
+            return result
+        return result, result.get_metadata()
 
     def capture(self, out_dir: Path, warmup: float, cfg: dict = None) -> list[Path]:
         """Grab one composite frame and split it into the four quadrant views."""
