@@ -50,6 +50,8 @@ try:
 except ImportError:
     sys.exit("Pillow is required:  sudo apt install python3-pil")
 
+import numpy as np   # picamera2 needs it anyway; used for the raw-frame split
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config as vmconfig  # noqa: E402
 from delivery import deliver, writes_media_on_pc  # noqa: E402
@@ -118,10 +120,15 @@ class WarmCamera:
 
     def _open(self):
         self.cam = Picamera2(0)
+        # buffer_count=2 lets picamera2 keep the last finished frame ready
+        # (with the default 1 buffer every shot waits a full frame interval
+        # for the sensor - ~1 s at composite resolution - and there is no
+        # finished frame to drop when settings change).
         if self.size is None:
-            config = self.cam.create_still_configuration()  # kit's full-res composite mode
+            config = self.cam.create_still_configuration(buffer_count=2)  # kit's full-res composite mode
         else:
-            config = self.cam.create_still_configuration(main={"size": tuple(self.size)})
+            config = self.cam.create_still_configuration(main={"size": tuple(self.size)},
+                                                         buffer_count=2)
         self.cam.configure(config)
         self.cam.start()
         self._applied = None     # configure() reset the camera's controls
@@ -333,15 +340,14 @@ class WarmCamera:
         else:
             time.sleep(0.2)  # nothing to focus on: brief AE settle
         t_frame = time.time()
-        composite = out_dir / "_composite.jpg"  # temp: the HAT's full 2x2 frame
         try:
-            self.cam.capture_file(str(composite))
+            # Grab the composite frame as pixels, not as a JPEG file: writing
+            # a full-res composite JPEG just to decode it again for the crops
+            # cost about a second of CPU per shot. capture_array() returns the
+            # main stream (BGR) straight from the warm frame queue.
+            arr = self.cam.capture_array()
             t_cap = time.time()
-            # Split with Pillow: decode the composite JPEG once, crop the four
-            # quadrants, re-encode at high quality. The temp composite is
-            # removed again - a run folder always holds exactly the 4 views.
-            img = Image.open(composite)
-            img.load()
+            img = Image.fromarray(np.ascontiguousarray(arr[:, :, ::-1]))
             paths: list[Path] = []
             for name, box in zip(QUADRANTS, quadrant_boxes(*img.size)):
                 path = out_dir / f"cam{len(paths)}.jpg"
@@ -351,11 +357,10 @@ class WarmCamera:
             t_split = time.time()
             print(f"  timing: settings {t_settings - t0:.2f}s + "
                   f"settle {t_frame - t_settings:.2f}s + "
-                  f"capture {t_cap - t_frame:.2f}s + "
+                  f"frame {t_cap - t_frame:.2f}s + "
                   f"split {t_split - t_cap:.2f}s per shot")
             return paths
         finally:
-            composite.unlink(missing_ok=True)
             if snapped:
                 try:  # hand the lens back to continuous AF for the next shot
                     self.cam.set_controls({"AfMode": self._af[0]})
