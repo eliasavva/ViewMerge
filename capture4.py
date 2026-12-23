@@ -408,7 +408,11 @@ class WarmCamera:
             else:
                 arr = self.cam.capture_array()
             t_cap = time.time()
-            img = Image.fromarray(np.ascontiguousarray(arr[:, :, ::-1]))
+            # No channel swap: despite the "BGR888" name, libcamera stores
+            # these frames in RGB order (picamera2 treats BGR888 buffers as
+            # RGB for both PIL images and JPEG encoding) - flipping them
+            # swapped red and blue and gave skin a blue tint.
+            img = Image.fromarray(np.ascontiguousarray(arr))
             paths: list[Path] = []
             for name, box in zip(QUADRANTS, quadrant_boxes(*img.size)):
                 path = out_dir / f"cam{len(paths)}.jpg"
