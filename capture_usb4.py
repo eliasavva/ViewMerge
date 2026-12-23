@@ -18,6 +18,7 @@ Requires:  pip install opencv-python
 """
 
 import argparse
+import math
 import sys
 import time
 from datetime import datetime
@@ -60,12 +61,72 @@ def detect_camera_count() -> int:
     return count
 
 
+def apply_usb_settings(cap, cfg: dict, warned: set) -> None:
+    """Best effort: apply focus_distance / shutter_speed / aperture / iso to
+    one USB webcam. OpenCV's exposure and focus units are driver-specific,
+    so every value is read back and reported when the camera did not take
+    it - the shot happens either way."""
+    iso_per_gain = 100.0   # same rough ISO <-> gain mapping as the CSI path
+    iso_fallback = 1000    # with a manual shutter, "auto" ISO cannot vary
+
+    focus = cfg.get("focus_distance")
+    if focus is not None:
+        # CAP_PROP_FOCUS is in driver-specific units (often 0-255), not
+        # metres - there is no reliable way to aim at 1.7 m.
+        if "focus" not in warned:
+            warned.add("focus")
+            print("  focus_distance: USB webcams expose focus in unknown "
+                  "driver units (not metres) - skipped, lens stays on auto")
+
+    shutter = cfg.get("shutter_speed")
+    iso = cfg.get("iso", "auto")
+    if shutter:
+        # shutter: DSHOW wants -log2(seconds), V4L2 wants 100-microsecond steps
+        if sys.platform == "win32":
+            value = int(round(math.log2(1.0 / float(shutter))))
+        else:
+            value = int(round(1e4 / float(shutter)))
+        cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)   # manual (driver permitting)
+        cap.set(cv2.CAP_PROP_EXPOSURE, value)
+        if abs(cap.get(cv2.CAP_PROP_EXPOSURE) - value) > 1:
+            if "shutter" not in warned:
+                warned.add("shutter")
+                print(f"  shutter_speed 1/{shutter:g}s: this webcam did not "
+                      "accept a manual exposure - it stays on auto")
+        # ISO: with the shutter fixed the camera cannot vary it by itself
+        if isinstance(iso, (int, float)) and not isinstance(iso, bool):
+            target = float(iso)
+        else:
+            target = iso_fallback
+            if "iso" not in warned:
+                warned.add("iso")
+                print(f"  iso 'auto' cannot vary while the shutter is fixed "
+                      f"at 1/{shutter:g}s - using the fallback ISO {iso_fallback}")
+        cap.set(cv2.CAP_PROP_ISO_SPEED, target)
+        got = cap.get(cv2.CAP_PROP_ISO_SPEED)
+        if got <= 0 or abs(got - target) > target * 0.25:
+            if "iso" not in warned:
+                warned.add("iso")
+                print(f"  ISO {target:g}: this webcam did not confirm the "
+                      "setting (its driver may ignore manual ISO)")
+
+    aperture = cfg.get("aperture")
+    if aperture is not None and "aperture" not in warned:
+        warned.add("aperture")
+        cap.set(cv2.CAP_PROP_APERTURE, float(aperture))
+        got = cap.get(cv2.CAP_PROP_APERTURE)
+        if got <= 0 or abs(got - float(aperture)) > 0.01:
+            print(f"  aperture f{aperture:g}: this webcam has no iris control "
+                  "- ignored, the lens stays at its own f-number")
+
+
 def capture_all(out_dir: Path, cfg: dict) -> list[Path]:
     """Capture one still per webcam, in order. Returns saved file paths."""
     warmup_frames = cfg["usb_warmup_frames"]
     size = tuple(cfg["capture_size"]) if cfg["capture_size"] else None
 
     paths: list[Path] = []
+    warned: set = set()
     for index in range(MAX_CAMERAS):
         cap = cv2.VideoCapture(index, _backend())
         if not cap.isOpened():
@@ -74,6 +135,7 @@ def capture_all(out_dir: Path, cfg: dict) -> list[Path]:
         if size is not None:
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, size[0])
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, size[1])
+        apply_usb_settings(cap, cfg, warned)
         # Warm-up: discard some frames so auto-exposure / white balance settle.
         for _ in range(warmup_frames):
             cap.read()

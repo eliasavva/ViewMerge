@@ -68,6 +68,10 @@ Each field is explained by the `_comments` block at the top of the file
 | `usb_warmup_frames` | frames a USB webcam discards before the shot | `15` |
 | `capture_size` | `[w, h]` composite-frame resolution; `null` = the kit's native composite (4656×3496) | `null` |
 | `keep_camera_warm` | daemon: keep the camera open between shots so a button press captures straight away (no re-init per shot); `false` = re-open the camera for every shot | `true` |
+| `focus_distance` | focus distance in metres (the B0388's lenses are motorised, so this is a real manual focus point); `null` = continuous autofocus | `1.7` |
+| `shutter_speed` | shutter speed as 1/N of a second (`100` = 1/100 s); `null` = auto exposure | `100` |
+| `aperture` | f-number (`8.0` = f8); `null` = leave the lens alone. The B0388's M12 lenses have a **fixed aperture** (no iris), so this is ignored with a warning | `8.0` |
+| `iso` | `"auto"` or a number, applied as analogue gain (ISO ≈ 100 × gain, range 100–1600). With a manual `shutter_speed`, `"auto"` falls back to `1000` | `"auto"` |
 | `pc_builds_media` | `true` = when `pc_url` is set, the Pi sends just the photos (+ the GIF settings as `_meta.json`) and the PC app builds the GIF/MP4 - shots land instantly and the Pi stays fast; `false` = the Pi builds the flipbook itself before sending. Only applies when `pc_url` is set | `true` |
 | `shots_dir` | folder where each run's photos + GIF are stored | `shots` |
 | `keep_runs` | keep only the newest N runs; `0` = keep everything | `0` |
@@ -430,6 +434,20 @@ the lens is still scanning, the code allows one more round; if it
 never locks, the lens is held at the position of the last successful
 lock for that shot. Raise `capture_warmup` if shots come out soft or
 wrongly exposed - e.g. `"capture_warmup": 1.5` in `config.json`.
+
+**Manual focus & exposure** (`focus_distance`, `shutter_speed`,
+`aperture`, `iso`): a `focus_distance` (default `1.7` m) locks the
+motorised lens at that distance and skips the autofocus cycle above -
+set it to `null` to bring autofocus back. A `shutter_speed` (default
+`100` = 1/100 s) pins the exposure; because libcamera's `AeEnable`
+drives exposure time **and** gain together, there is no "shutter fixed,
+ISO varies by scene" mode - so with the default settings (`shutter_speed:
+100`, `iso: "auto"`) the ISO falls back to a fixed `1000` (analogue gain
+10; ISO is roughly 100 × gain on these sensors). Set `shutter_speed:
+null` for full auto exposure, or pin both (`shutter_speed: 100`,
+`iso: 1000`) for the same manual shot. `aperture` is ignored on the
+B0388: its M12 lenses have a fixed aperture (no iris), so the f-number
+stays wherever the lens is - the console says so once per run.
 
 `camera_daemon.py` keeps the camera open between shots by default
 (`keep_camera_warm: true`), so a button press captures straight away

@@ -1025,6 +1025,10 @@ class PiConfigDialog(ctk.CTkToplevel):
         ("Capture", "capture_size", "Capture size", "size", "empty = sensor native, e.g. 1920x1080"),
         ("Capture", "capture_warmup", "CSI warm-up (s)", "float", "AF + exposure settle time"),
         ("Capture", "usb_warmup_frames", "USB warm-up (frames)", "int", "frames discarded"),
+        ("Capture", "focus_distance", "Focus distance (m)", "nullable_float", "empty = autofocus, e.g. 1.7"),
+        ("Capture", "shutter_speed", "Shutter speed (1/N s)", "nullable_int", "empty = auto, e.g. 100 = 1/100 s"),
+        ("Capture", "aperture", "Aperture (f-number)", "nullable_float", "empty = lens default; B0388 lenses have a fixed aperture"),
+        ("Capture", "iso", "ISO", "iso", "'auto' or a number, e.g. 1000"),
         ("Capture", "keep_camera_warm", "Keep camera warm", "bool",
          "on = button captures straight away; off = re-open camera every shot (slower, safer focus)"),
         ("Storage & sync", "shots_dir", "Shots folder", "str", "folder on the Pi"),
@@ -1047,6 +1051,8 @@ class PiConfigDialog(ctk.CTkToplevel):
         "keep_runs": (0, 10 ** 9), "serve_port": (0, 65535),
         "button_pin": (0, 40), "led_pin": (0, 40),
         "align_max_shift": (0, 1),
+        "focus_distance": (0.1, 1000), "shutter_speed": (1, 8000),
+        "aperture": (1.0, 64),
     }
 
     def __init__(self, master, pi_url: str):
@@ -1183,6 +1189,21 @@ class PiConfigDialog(ctk.CTkToplevel):
                 if not (16 <= wa <= 7680 and 16 <= wb <= 7680):
                     return None, f"{label}: each side must be 16-7680 px"
                 updates[key] = [wa, wb]
+                continue
+            if kind == "nullable_float" and not text:
+                updates[key] = None
+                continue
+            if kind == "iso":
+                if not text or text.lower() == "auto":
+                    updates[key] = "auto"
+                    continue
+                try:
+                    num = float(text)
+                except ValueError:
+                    return None, f"{label}: use 'auto' or a number like 1000"
+                if not (50 <= num <= 25600):
+                    return None, f"{label}: must be between 50 and 25600"
+                updates[key] = int(num)
                 continue
             # numeric kinds: float / int / nullable_int
             if kind == "nullable_int" and not text:

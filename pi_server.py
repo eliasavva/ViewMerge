@@ -129,6 +129,30 @@ def _check(key: str, v):
                 or not all(_is_int(n) and 16 <= n <= 7680 for n in v)):
             raise ValueError("capture_size must be empty (null) or [width, height], each 16-7680 px")
         return [int(v[0]), int(v[1])]
+    if key == "focus_distance":
+        if v is None:
+            return None
+        if not _is_num(v) or not (0.1 <= float(v) <= 1000):
+            raise ValueError("focus_distance must be empty (null = autofocus) or metres between 0.1 and 1000")
+        return float(v)
+    if key == "shutter_speed":
+        if v is None:
+            return None
+        if not _is_num(v) or not (1 <= float(v) <= 8000):
+            raise ValueError("shutter_speed must be empty (null = auto) or 1/N seconds with N between 1 and 8000")
+        return int(float(v))
+    if key == "aperture":
+        if v is None:
+            return None
+        if not _is_num(v) or not (1.0 <= float(v) <= 64):
+            raise ValueError("aperture must be empty (null = lens default) or an f-number between 1.0 and 64")
+        return float(v)
+    if key == "iso":
+        if isinstance(v, str) and v.strip().lower() == "auto":
+            return "auto"
+        if not _is_num(v) or not (50 <= float(v) <= 25600):
+            raise ValueError("iso must be 'auto' or a number between 50 and 25600")
+        return int(float(v))
     if key == "shots_dir":
         if not isinstance(v, str) or not v.strip():
             raise ValueError("shots_dir must not be empty")

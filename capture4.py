@@ -62,6 +62,15 @@ from viewmerge import build_gif  # noqa: E402
 # reorder this tuple to match the hardware.
 QUADRANTS = ("top-left", "top-right", "bottom-left", "bottom-right")
 
+# ISO <-> analogue gain on these sensors: ISO is roughly 100 x AnalogueGain
+# (the B0388's gain range is 1.0-16.0, i.e. ISO 100-1600).
+ISO_PER_GAIN = 100.0
+# libcamera's AeEnable drives exposure time AND gain together - there is no
+# "shutter fixed, ISO varies by scene" mode. When shutter_speed is set
+# manually and iso is "auto", this fallback stands in for scene-adaptive
+# ISO (config.json's iso description says the same).
+ISO_FALLBACK = 1000
+
 
 def quadrant_boxes(width: int, height: int) -> list[tuple[int, int, int, int]]:
     """Crop boxes of the four quadrants of a width x height composite frame.
@@ -102,6 +111,8 @@ class WarmCamera:
         self.cam = None
         self._af = None        # (continuous, focused, failed, scanning, manual)
         self._good_lens = None  # LensPosition of the last successful lock
+        self._manual_focus = None  # focus_distance in m, when manually focused
+        self._warned = set()     # setting names we already warned about
         self._open()
 
     def _open(self):
@@ -196,10 +207,90 @@ class WarmCamera:
                   f"(AfState={state})")
             return False
 
-    def capture(self, out_dir: Path, warmup: float) -> list[Path]:
+    def _warn_once(self, key: str, msg: str) -> None:
+        if key not in self._warned:
+            self._warned.add(key)
+            print(f"  {msg}")
+
+    def apply_camera_settings(self, cfg: dict) -> None:
+        """Apply the camera settings from the config (focus_distance,
+        shutter_speed, aperture, iso) with libcamera controls. Called
+        before every shot, so values edited from the PC app take effect
+        on the next picture. Unsupported controls are reported once and
+        skipped - the shot still happens with the camera's defaults."""
+        controls: dict = {}
+        available = self.cam.camera_controls
+        af = self._af
+
+        # --- focus: fixed distance (metres) or continuous autofocus ---
+        focus = cfg.get("focus_distance")
+        if focus is not None and af is not None:
+            # LensPosition is in diopters: 1.7 m focus -> 1/1.7 = 0.588
+            controls["AfMode"] = af[4]                       # Manual
+            controls["LensPosition"] = round(1.0 / float(focus), 4)
+            self._manual_focus = float(focus)
+        else:
+            if focus is not None:
+                self._warn_once("focus", "focus_distance: this lens has no "
+                                "manual focus - using continuous autofocus")
+            self._manual_focus = None
+            if af is not None:
+                controls["AfMode"] = af[0]                   # back to Continuous
+
+        # --- aperture: only some lenses have an iris; the B0388's do not ---
+        aperture = cfg.get("aperture")
+        if aperture is not None:
+            if "Aperture" in available:
+                controls["Aperture"] = float(aperture)
+            else:
+                self._warn_once("aperture", f"aperture f{aperture:g}: these "
+                                "lenses have a fixed aperture (no iris) - "
+                                "ignoring, the lens stays at its own f-number")
+
+        # --- shutter speed + ISO ---
+        shutter = cfg.get("shutter_speed")
+        iso = cfg.get("iso", "auto")
+        if shutter:
+            if "ExposureTime" not in available:
+                self._warn_once("shutter", "shutter_speed: camera has no "
+                                "ExposureTime control - leaving exposure on auto")
+            else:
+                controls["ExposureTime"] = max(1, int(round(1e6 / float(shutter))))
+                controls["AeEnable"] = False
+                if isinstance(iso, (int, float)) and not isinstance(iso, bool):
+                    gain = float(iso) / ISO_PER_GAIN
+                else:
+                    # "auto" ISO with a manual shutter is impossible (AeEnable
+                    # drives exposure AND gain together) - use the fallback.
+                    self._warn_once("iso", f"iso 'auto' cannot vary while the "
+                                    f"shutter is fixed at 1/{shutter:g}s - "
+                                    f"using the fallback ISO {ISO_FALLBACK}")
+                    gain = ISO_FALLBACK / ISO_PER_GAIN
+                if "AnalogueGain" in available:
+                    lo, hi = available["AnalogueGain"]
+                    if not (lo <= gain <= hi):
+                        self._warn_once("iso", f"ISO {iso} needs gain {gain:.1f}, "
+                                        f"outside this camera's range "
+                                        f"{lo:g}-{hi:g} - clamping")
+                    controls["AnalogueGain"] = min(max(gain, lo), hi)
+        else:
+            controls["AeEnable"] = True    # auto exposure (and ISO)
+            if isinstance(iso, (int, float)) and not isinstance(iso, bool):
+                self._warn_once("iso", "iso is ignored without a manual "
+                                "shutter_speed - the camera's auto exposure "
+                                "picks shutter and ISO together")
+
+        try:
+            self.cam.set_controls(controls)
+        except Exception as exc:
+            print(f"  WARNING: could not apply camera settings ({exc})")
+
+    def capture(self, out_dir: Path, warmup: float, cfg: dict = None) -> list[Path]:
         """Grab one composite frame and split it into the four quadrant views."""
+        if cfg is not None:
+            self.apply_camera_settings(cfg)
         t_settle = time.time()
-        af = self._wait_focus(warmup) if self._af else None
+        af = None if self._manual_focus else (self._wait_focus(warmup) if self._af else None)
         snapped = False
         if af is False and self._good_lens is not None:
             # AF could not lock: hold the lens at the position of the
@@ -258,7 +349,7 @@ def capture_all(out_dir: Path, cfg: dict) -> list[Path]:
     quadrant views. Returns the saved file paths, in view order."""
     warm = WarmCamera(cfg["capture_size"])
     try:
-        return warm.capture(out_dir, cfg["capture_warmup"])
+        return warm.capture(out_dir, cfg["capture_warmup"], cfg)
     finally:
         warm.close()
 

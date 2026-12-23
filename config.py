@@ -38,6 +38,12 @@ DEFAULTS = {
     "capture_size": None,
     "keep_camera_warm": True,   # daemon: keep the camera open between shots
 
+    # --- camera settings (exposure / focus) ---
+    "focus_distance": 1.7,      # metres; null = continuous autofocus
+    "shutter_speed": 100,       # 1/N s (100 = 1/100 s); null = auto exposure
+    "aperture": 8.0,            # f-number; null = leave the lens as it is
+    "iso": "auto",              # "auto" or a number (100-1600 on the B0388)
+
     # --- storage ---
     "shots_dir": "shots",
     "keep_runs": 0,
@@ -65,10 +71,14 @@ DESCRIPTIONS = {
     "align_max_shift": "alignment tolerance as a fraction of image width (e.g. 0.3 = 30%); a view needing a bigger shift is considered a mismatch and left unaligned",
     "align_crop": "crop frames to the region they all still cover (same aspect ratio, centred) so alignment doesn't leave a coloured bar on one edge; the GIF comes out slightly smaller; false = keep the bar and fill it with the edge colour",
     "mp4": "also write flipbook.mp4 (H.264) next to every GIF - full colour, no 256-colour limit, ~7x smaller, plays in browsers and phones; needs imageio-ffmpeg installed (pip install imageio-ffmpeg), the GIF is built either way",
-    "capture_warmup": "seconds budgeted before the shot for autofocus to converge and exposure to settle",
+    "capture_warmup": "seconds budgeted before the shot for autofocus to converge and exposure to settle; with focus_distance and shutter_speed set manually there is little left to settle, so a small value is fine",
     "usb_warmup_frames": "frames a USB webcam discards before the shot so exposure settles",
     "capture_size": "capture resolution of the HAT's composite frame as [width, height]; null = the kit's native composite (e.g. 4656x3496)",
     "keep_camera_warm": "daemon: keep the camera open between shots so a button press captures straight away (no re-init per shot); false = re-open the camera for every shot",
+    "focus_distance": "focus distance in metres (e.g. 1.7 = fixed focus at 1.7 m); null = continuous autofocus. The B0388's lenses are motorised, so this is a real manual focus point",
+    "shutter_speed": "shutter speed as 1/N of a second (e.g. 100 = 1/100 s); null = let the camera pick (auto exposure). Note: with a manual shutter the camera cannot vary ISO by itself (AeEnable drives exposure AND gain together), so iso 'auto' falls back to a fixed 1000",
+    "aperture": "f-number (e.g. 8.0 = f8); null = leave the lens alone. The B0388's M12 lenses have a FIXED aperture (~f1.8-f2.4, no iris) - libcamera has no Aperture control for them, so this setting is ignored with a warning",
+    "iso": "'auto' or a number: camera sensitivity (e.g. 1000). Applied as analogue gain (ISO is roughly 100 x gain on these sensors, gain range 1-16, so 1000 = gain 10). With a manual shutter_speed, 'auto' means a fixed fallback of 1000 - libcamera cannot keep the shutter fixed and vary ISO",
     "shots_dir": "folder where each run's photos and GIF are stored",
     "keep_runs": "keep only the newest N runs in shots_dir; 0 = keep everything",
     "pc_url": "address of the desktop receiver, e.g. 'http://192.168.1.25:8080'; null = keep everything on the Pi",

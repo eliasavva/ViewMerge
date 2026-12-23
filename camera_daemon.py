@@ -97,7 +97,7 @@ def take_picture(cfg: dict, shots_dir: Path, led, warm) -> None:
     try:
         if warm is not None:
             warm.set_size(cfg["capture_size"])  # no-op unless capture_size changed
-            paths = warm.capture(out_dir, cfg["capture_warmup"])
+            paths = warm.capture(out_dir, cfg["capture_warmup"], cfg)
         else:
             paths = capture_all(out_dir, cfg)
     except Exception as exc:
