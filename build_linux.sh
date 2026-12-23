@@ -154,8 +154,11 @@ ICON_FLAG=""
 [ -z "$ICON_FLAG" ] && echo "-- no icon found; building without one"
 
 # --- 4. build the single-file binary ------------------------------------------
+# PIL._tkinter_finder: Pillow loads it in a way PyInstaller cannot see;
+# without it every CTkImage/ImageTk call fails inside the packaged app
 .venv/bin/pyinstaller --noconfirm --clean --onefile --windowed \
-    --collect-all customtkinter --collect-all imageio_ffmpeg $ICON_FLAG \
+    --collect-all customtkinter --collect-all imageio_ffmpeg \
+    --hidden-import PIL._tkinter_finder $ICON_FLAG \
     --name ViewMerge viewmerge_app.py
 
 echo

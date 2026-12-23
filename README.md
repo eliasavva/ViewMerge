@@ -196,7 +196,7 @@ imageio-ffmpeg) into a local `venv` folder by itself, no manual `pip` needed.
 Rebuild the exe any time with:
 ```
 py -m pip install numpy imageio-ffmpeg
-py -m PyInstaller --onefile --noconsole --clean --name ViewMerge --collect-all customtkinter --collect-all imageio_ffmpeg --icon viewmerge.ico viewmerge_app.py
+py -m PyInstaller --onefile --noconsole --clean --name ViewMerge --collect-all customtkinter --collect-all imageio_ffmpeg --hidden-import PIL._tkinter_finder --icon viewmerge.ico viewmerge_app.py
 ```
 (numpy + imageio-ffmpeg: the app can build the flipbook itself when the
 Pi's `pc_builds_media` is on - see the config table.)
