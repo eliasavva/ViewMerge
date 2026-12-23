@@ -118,17 +118,20 @@ class WarmCamera:
         self._applied = None     # controls last sent to the camera (None = none)
         self._open()
 
+    # Frame buffers for the still configuration. 2 lets picamera2 keep the
+    # last finished frame ready (with the default 1 buffer every shot waits
+    # a full frame interval for the sensor - ~1 s at composite resolution).
+    # NOTE: apply_camera_settings() drops this many frames after a settings
+    # change - all outstanding frames were requested with the old controls.
+    BUFFER_COUNT = 2
+
     def _open(self):
         self.cam = Picamera2(0)
-        # buffer_count=2 lets picamera2 keep the last finished frame ready
-        # (with the default 1 buffer every shot waits a full frame interval
-        # for the sensor - ~1 s at composite resolution - and there is no
-        # finished frame to drop when settings change).
         if self.size is None:
-            config = self.cam.create_still_configuration(buffer_count=2)  # kit's full-res composite mode
+            config = self.cam.create_still_configuration(buffer_count=self.BUFFER_COUNT)  # kit's full-res composite mode
         else:
             config = self.cam.create_still_configuration(main={"size": tuple(self.size)},
-                                                         buffer_count=2)
+                                                         buffer_count=self.BUFFER_COUNT)
         self.cam.configure(config)
         self.cam.start()
         self._applied = None     # configure() reset the camera's controls
@@ -296,13 +299,15 @@ class WarmCamera:
         try:
             self.cam.set_controls(controls)
             self._applied = controls
-            # The running pipeline keeps handing out frames that already
-            # completed with the OLD controls (picamera2 holds the last
-            # completed request). Drop it, or the shot is the first one with
-            # the NEW settings and lands one capture late. Exactly 1 frame -
-            # drop_frames(n) waits for n frames to actually pass, so a big
-            # number here would stall the shot (this queue holds at most one).
-            self.cam.drop_frames(1)
+            # With the camera warm, up to BUFFER_COUNT frames are outstanding:
+            # the finished one held in the queue plus the one(s) still
+            # exposing - and EVERY one of them was requested with the OLD
+            # controls, so capturing now would take a stale frame (the shot
+            # would land one capture behind a settings change). Drop them
+            # all; the next frame to complete is the first one captured with
+            # the new controls. drop_frames(n) waits for n frames to actually
+            # pass, so n must not exceed what the pipeline can deliver.
+            self.cam.drop_frames(self.BUFFER_COUNT)
         except Exception as exc:
             print(f"  WARNING: could not apply camera settings ({exc})")
 
