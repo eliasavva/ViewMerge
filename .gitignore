@@ -6,6 +6,10 @@ __pycache__/
 build/
 dist/
 
+# local dependency venvs (build scripts + first-run source runs create these)
+.venv/
+venv/
+
 # Capture data & generated output (rebuilt by the app, too large for git)
 shots/
 received/

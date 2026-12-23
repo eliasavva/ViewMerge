@@ -41,7 +41,8 @@ if [ ! -x .venv/bin/python ]; then
     "$PY" -m venv .venv
 fi
 .venv/bin/pip install --quiet --upgrade pip
-.venv/bin/pip install --quiet pillow customtkinter pyinstaller
+# numpy: view alignment; imageio-ffmpeg: the MP4 next to every GIF
+.venv/bin/pip install --quiet pillow customtkinter numpy imageio-ffmpeg pyinstaller
 
 # tkinter must be importable, or the built app cannot start at all
 if ! .venv/bin/python -c "import tkinter" 2>/dev/null; then
@@ -78,7 +79,7 @@ ICON_FLAG=""
 [ -f viewmerge.icns ] && ICON_FLAG="--icon viewmerge.icns"
 
 .venv/bin/pyinstaller --noconfirm --clean --windowed \
-    --collect-all customtkinter $ICON_FLAG \
+    --collect-all customtkinter --collect-all imageio_ffmpeg $ICON_FLAG \
     --osx-bundle-identifier com.viewmerge.app \
     --name ViewMerge viewmerge_app.py
 

@@ -21,6 +21,7 @@ that ping-pongs between the views (1→2→3→4→3→2).
 | `discovery.py` | LAN auto-pairing: Pi and PC announce each other and learn the other's address by themselves. |
 | `make_icon.py` / `viewmerge.ico` / `viewmerge.png` | Source + generated app icons (Windows `.ico`, and the PNG the macOS build turns into an `.icns`). |
 | `build_mac.sh` | One-command build of the macOS app - run it on a Mac. |
+| `build_linux.sh` | One-command build of the Linux binary - installs Tk by itself; also runnable via curl from anywhere. |
 
 ---
 
@@ -62,11 +63,12 @@ Each field is explained by the `_comments` block at the top of the file
 | `align_views` | shift each view so the subject lines up across frames (sweep look) | `true` |
 | `align_max_shift` | alignment tolerance as a fraction of image width; a bigger shift counts as a mismatch and the view stays unaligned | `0.30` |
 | `align_crop` | crop every frame to the region they all still cover (same aspect ratio, centred), so alignment leaves no coloured bar on an edge; the GIF comes out slightly smaller; `false` = keep the bar, filled with the edge colour | `true` |
-| `mp4` | also write `<run>_flipbook.mp4` (H.264) next to every GIF - full colour (no 256-colour limit), ~7× smaller, plays in browsers and phones; needs `pip install imageio-ffmpeg` on the Pi (the GIF is built either way) | `true` |
+| `mp4` | also write `<run>_flipbook.mp4` (H.264) next to every GIF - full colour (no 256-colour limit), ~7× smaller, plays in browsers and phones; needs `pip install imageio-ffmpeg` wherever the flipbook is built - the Pi or the PC app (the GIF is built either way) | `true` |
 | `capture_warmup` | seconds the camera settles before the shot | `0.7` |
 | `usb_warmup_frames` | frames a USB webcam discards before the shot | `15` |
 | `capture_size` | `[w, h]` composite-frame resolution; `null` = the kit's native composite (4656×3496) | `null` |
 | `keep_camera_warm` | daemon: keep the camera open between shots so a button press captures straight away (no re-init per shot); `false` = re-open the camera for every shot | `true` |
+| `pc_builds_media` | `true` = when `pc_url` is set, the Pi sends just the photos (+ the GIF settings as `_meta.json`) and the PC app builds the GIF/MP4 - shots land instantly and the Pi stays fast; `false` = the Pi builds the flipbook itself before sending. Only applies when `pc_url` is set | `true` |
 | `shots_dir` | folder where each run's photos + GIF are stored | `shots` |
 | `keep_runs` | keep only the newest N runs; `0` = keep everything | `0` |
 | `pc_url` | PC receiver address for auto-delivery; `null` = keep on Pi. Set automatically by auto-pairing. | `null` |
@@ -188,13 +190,16 @@ Windows may show a one-time "Windows protected your PC" notice for this
 unsigned app - click *More info* → *Run anyway*.
 
 To run it from source instead of the exe: `python viewmerge_app.py` - on the
-first run it installs its two dependencies (pillow, customtkinter) into a
-local `venv` folder by itself, no manual `pip` needed.
+first run it installs its dependencies (pillow, customtkinter, numpy,
+imageio-ffmpeg) into a local `venv` folder by itself, no manual `pip` needed.
 
 Rebuild the exe any time with:
 ```
-py -m PyInstaller --onefile --noconsole --clean --name ViewMerge --collect-all customtkinter --icon viewmerge.ico viewmerge_app.py
+py -m pip install numpy imageio-ffmpeg
+py -m PyInstaller --onefile --noconsole --clean --name ViewMerge --collect-all customtkinter --collect-all imageio_ffmpeg --icon viewmerge.ico viewmerge_app.py
 ```
+(numpy + imageio-ffmpeg: the app can build the flipbook itself when the
+Pi's `pc_builds_media` is on - see the config table.)
 
 ### Editing the Pi's settings from the app (no keyboard at the Pi)
 
@@ -258,6 +263,66 @@ Two one-time macOS prompts to expect:
 - **Gatekeeper:** if you copy the app to *another* Mac, right-click →
   **Open** → **Open** the first time.
 
+### Linux / Steam Deck
+
+The app is plain Python + Tkinter, so it runs on any Linux desktop - the
+**Steam Deck included**, in Desktop Mode. The Windows `.exe` and the macOS
+`.app` do **not** run there (both are platform-locked builds of this same
+code); on Linux you run the source, or build a native binary.
+
+**Run from source (what to do on a Steam Deck):**
+
+1. Switch to **Desktop Mode** (power button → *Switch to Desktop*).
+2. Copy `viewmerge_app.py` and `discovery.py` into a folder (e.g.
+   `~/viewmerge`).
+3. Check that Python has Tk support: `python3 -c "import tkinter"`. If it
+   errors, install the Tk package for your distro:
+
+   | Distro | Command |
+   |---|---|
+   | SteamOS (Deck) | enable *Settings → Developer → Developer Mode*, then `sudo pacman -S tk` |
+   | Debian / Ubuntu | `sudo apt install python3-tk` |
+   | Fedora | `sudo dnf install python3-tkinter` |
+   | Arch | `sudo pacman -S tk` |
+
+   (On the Deck, pacman-installed packages can be removed by SteamOS
+   updates - if the app suddenly stops finding Tk, run the command again.)
+4. `python3 viewmerge_app.py` - the first run installs pillow +
+   customtkinter into a local `venv` folder by itself (needs internet
+   once). Settings are saved next to the script; runs go to
+   `~/Pictures/ViewMerge` by default (changeable with the **Folder**
+   button).
+5. Auto-pairing with the Pi works exactly like on Windows/macOS (both on
+   the same Wi-Fi, done) - SteamOS has no firewall prompt to answer.
+   Two-finger touchpad scrolling in the gallery works out of the box.
+
+**Build a standalone binary instead - one command, nothing to install by hand:**
+
+From inside the repo:
+
+```
+bash build_linux.sh
+```
+
+Or from a fresh Linux machine / the Deck itself - it downloads the repo,
+installs Tk if missing, builds, and drops `./ViewMerge` in the folder you
+ran it from:
+
+```
+curl -fsSL https://raw.githubusercontent.com/eliasavva/ViewMerge/main/build_linux.sh | sh
+```
+
+Either way the script does everything: installs Tk (and Python, if
+missing) through the system package manager - on the Deck that's
+`sudo pacman -S tk`, so Developer Mode must be enabled and it will ask
+for your password once - then sets up an isolated venv and produces a
+single `dist/ViewMerge` executable. PyInstaller can't cross-compile, so
+build it **on the machine you'll run it on**. Put the binary in a folder
+you can write to: settings and `viewmerge.log` are saved next to it. If
+you build inside a Distrobox container, the container's glibc must not be
+newer than the host's or the binary won't start on the host - building
+directly on the machine avoids the question.
+
 ### Alternative - headless / browser gallery
 
 `desktop_receiver.py` does the same receiving + sync but shows the gallery
@@ -275,6 +340,11 @@ python desktop_receiver.py        # then open the URL it prints
   `--pi http://<pi-ip>:8091`), or resend one run by hand:
   `python3 delivery.py http://192.168.1.25:8080 shots/<run_folder>`
 - Set `"pc_url": null` on the Pi to go back to Pi-only storage.
+- With `pc_builds_media` on (the default), the Pi sends **just the photos**
+  and the app builds the flipbook a moment later - the card appears
+  photo-only first, then the GIF/MP4 show up in place. Runs from older Pis
+  (no `_meta.json`) are built with the Pi's live settings, falling back to
+  the app's defaults; a failed build retries automatically on the next sync.
 - **Full resolution:** nothing is resized anywhere in the delivery chain -
   the app stores the exact bytes the Pi uploaded, so photos are saved at
   the cameras' native resolution (verified byte-identical with SHA-256).
@@ -415,7 +485,9 @@ Press the button → the 4 lens views + `<timestamp>_flipbook.gif` (+ the
 matching `.mp4` when the `mp4` setting is on) are stored under
 `shots/<timestamp>/`.
 The MP4 needs `pip install imageio-ffmpeg` on the Pi once; without it the
-GIF is still made and a warning is printed. By default **everything is kept** on the Pi; if you
+GIF is still made and a warning is printed. (Only needed when the Pi builds
+the flipbook - with `pc_builds_media` on and `pc_url` set, the PC app does
+the encoding instead.) By default **everything is kept** on the Pi; if you
 ever want to cap its storage, add `--keep N` (e.g. `--keep 200` keeps the
 newest 200 runs and auto-deletes older ones).
 

@@ -5,8 +5,11 @@ camera_daemon.py - run ViewMerge like a real camera on a Raspberry Pi.
 One press of a physical shutter button = one "picture": the synchronized
 quad camera HAT captures a single composite frame, which is split into its
 four lens views and merged into one ping-pong GIF (+ MP4 when the "mp4"
-setting is on), stored in shots/. A "Take picture" button in the PC app
-(or POST /capture) triggers the same shot over the LAN.
+setting is on), stored in shots/. With "pc_builds_media" on and a PC
+receiver set ("pc_url"), the Pi skips the GIF/MP4 entirely: it sends the
+photos plus "_meta.json" (the GIF settings) and the desktop app builds the
+flipbook from them. A "Take picture" button in the PC app (or POST
+/capture) triggers the same shot over the LAN.
 
 By default the camera stays open between shots ("keep_camera_warm"), so a
 press captures straight away - no re-initialisation per shot.
@@ -53,7 +56,7 @@ except ImportError:
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config as vmconfig  # noqa: E402
 from capture4 import WarmCamera, capture_all  # noqa: E402
-from delivery import deliver  # noqa: E402
+from delivery import deliver, writes_media_on_pc  # noqa: E402
 from viewmerge import build_gif  # noqa: E402
 
 
@@ -114,9 +117,13 @@ def take_picture(cfg: dict, shots_dir: Path, led, warm) -> None:
         print("  ERROR: fewer than 2 photos - no GIF made. Ready for next shot.")
         return
 
-    gif_path = out_dir / f"{out_dir.name}_flipbook.gif"
-    build_gif(paths, gif_path, cfg)
-    print(f"  saved: {gif_path}")
+    if writes_media_on_pc(cfg):
+        # the PC app builds the flipbook from the photos (+ _meta.json)
+        print("  PC builds the flipbook - sending photos only")
+    else:
+        gif_path = out_dir / f"{out_dir.name}_flipbook.gif"
+        build_gif(paths, gif_path, cfg)
+        print(f"  saved: {gif_path}")
     deliver(cfg, out_dir)
     prune_old_shots(shots_dir, cfg["keep_runs"])
 

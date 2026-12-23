@@ -18,6 +18,7 @@ Run it:            python viewmerge_app.py
 Package (Windows): py -m PyInstaller --onefile --noconsole --name ViewMerge ^
                       --collect-all customtkinter --icon viewmerge.ico viewmerge_app.py
 Package (macOS):   bash build_mac.sh    (must be run on a Mac)
+Package (Linux):   bash build_linux.sh  (must be run on a Linux machine)
 """
 
 import argparse
@@ -54,7 +55,9 @@ def _ensure_deps() -> None:
     import venv as venvmod
 
     venv = Path(__file__).resolve().parent / "venv"
-    print("First run: installing pillow + customtkinter into a local "
+    # numpy: view alignment; imageio-ffmpeg: the MP4 next to every GIF
+    deps = ["pillow", "customtkinter", "numpy", "imageio-ffmpeg"]
+    print("First run: installing " + " + ".join(deps) + " into a local "
           "'venv' folder (one time only)...")
     py = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     if not py.exists():
@@ -62,11 +65,11 @@ def _ensure_deps() -> None:
             venvmod.create(venv)
         except Exception as exc:
             sys.exit(f"Could not create a Python environment ({exc}). "
-                     "Manual fix:  pip install pillow customtkinter")
+                     f"Manual fix:  pip install {' '.join(deps)}")
         if subprocess.call([str(py), "-m", "pip", "install", "--quiet",
-                            "pillow", "customtkinter"]) != 0:
-            sys.exit("Dependency install failed (see above). Manual fix:  "
-                     "pip install pillow customtkinter")
+                            *deps]) != 0:
+            sys.exit(f"Dependency install failed (see above). Manual fix:  "
+                     f"pip install {' '.join(deps)}")
 
     cands = ([venv / "Lib" / "site-packages"] if os.name == "nt" else
              [Path(p) for p in
@@ -100,6 +103,11 @@ from tkinter import filedialog, messagebox
 from PIL import Image
 
 import discovery   # LAN auto-pairing (announcements + subnet-scan fallback)
+
+# The PC can build the flipbook itself ("pc_builds_media" on the Pi): same
+# code the Pi runs, so the GIF/MP4 come out byte-for-byte identical.
+import config as vmconfig
+from viewmerge import build_gif
 
 ALLOWED = {".jpg", ".jpeg", ".png", ".gif", ".mp4"}
 PREVIEW_W = 280          # width of the animated GIF preview (display only)
@@ -202,6 +210,10 @@ def save_settings(data: dict) -> None:
 # --------------------------------------------------------------------------
 class Receiver(BaseHTTPRequestHandler):
     inbox: Path = Path("received")
+    # set by the App to a callable(run_name): fired after "_meta.json" -
+    # the Pi sends it LAST, so its arrival means the run is complete and
+    # the flipbook can be built (see MediaBuilder).
+    on_complete = None
 
     def _safe(self, run: str, name: str):
         if not run or not name or ".." in (run, name) or "/" in run or "\\" in run or "/" in name or "\\" in name:
@@ -240,7 +252,10 @@ class Receiver(BaseHTTPRequestHandler):
             return
         run, _, name = self.path[len("/files/"):].partition("/")
         p = self._safe(run, name)
-        if p is None or Path(name).suffix.lower() not in ALLOWED:
+        # "_meta.json" (the run's GIF settings, sent last by the Pi) is the
+        # one accepted name outside ALLOWED - it is small JSON, not media.
+        if p is None or (Path(name).suffix.lower() not in ALLOWED
+                         and name != "_meta.json"):
             self._send(400, b"bad name")
             return
         try:
@@ -257,6 +272,11 @@ class Receiver(BaseHTTPRequestHandler):
                 fh.write(chunk)
                 remaining -= len(chunk)
         self._send(201, b"ok")
+        if name == "_meta.json" and Receiver.on_complete is not None:
+            try:
+                Receiver.on_complete(run)         # run complete: build it
+            except Exception:
+                pass                              # never break the upload
 
     def log_message(self, fmt, *args):
         pass
@@ -378,6 +398,143 @@ def sync_from_pi(pi_url: str, inbox: Path, skip=frozenset()) -> int:
     if errors:
         raise errors[0]
     return total
+
+
+# --------------------------------------------------------------------------
+# flipbook building (when the PC, not the Pi, does the encoding)
+# --------------------------------------------------------------------------
+class MediaBuilder:
+    """Builds <run>_flipbook.gif + .mp4 for runs that arrived photo-only.
+
+    With the Pi's "pc_builds_media" on, the Pi sends the photos plus
+    "_meta.json" (the GIF settings at capture time, sent last - its arrival
+    is the run-complete signal). This turns those photos into a flipbook
+    with the SAME build_gif() code the Pi runs - alignment, ping-pong
+    order, MP4, all identical - on a background thread, so the UI never
+    blocks and the Pi stays fast.
+
+    Builds are staged in a "_building/" subfolder and moved into the run
+    folder with os.replace, so the gallery only ever sees complete files.
+    Failed builds are silent (logged to viewmerge.log); the run stays
+    photo-only and the next scan() retries it."""
+
+    PHOTO_SUFFIXES = {".jpg", ".jpeg", ".png"}   # flipbook input images
+
+    def __init__(self, inbox: Path, get_pi_url):
+        self.inbox = Path(inbox)
+        self._get_pi_url = get_pi_url     # callable -> current Pi URL or None
+        self.on_done = None               # optional callable(run_name)
+        self._lock = threading.Lock()
+        self._pending: set[str] = set()
+        self._building: set[str] = set()
+        self._wakeup = threading.Event()
+        threading.Thread(target=self._loop, name="mediabuilder",
+                         daemon=True).start()
+
+    # -- enqueue ------------------------------------------------------------
+    def notify(self, run_name: str) -> None:
+        """A run's _meta.json just arrived: every file is here, build it."""
+        with self._lock:
+            self._pending.add(run_name)
+        self._wakeup.set()
+
+    def scan(self) -> None:
+        """Enqueue every library run that has photos but no flipbook yet:
+        covers Pi-synced photo-only runs, manual delivery.py resends and
+        runs that arrived while the app was closed."""
+        try:
+            entries = sorted(self.inbox.iterdir())
+        except OSError:
+            return
+        for d in entries:
+            try:
+                if not d.is_dir() or d.name in self._building:
+                    continue
+                if len(self._photos(d)) < 2 or self._gif_of(d) is not None:
+                    continue
+                with self._lock:
+                    self._pending.add(d.name)
+            except OSError:
+                continue
+        self._wakeup.set()
+
+    # -- file helpers ---------------------------------------------------------
+    def _gif_of(self, run_dir: Path) -> Path | None:
+        return next((p for p in (run_dir / f"{run_dir.name}_flipbook.gif",
+                                 run_dir / "flipbook.gif") if p.exists()), None)
+
+    def _photos(self, run_dir: Path) -> list[Path]:
+        try:
+            files = sorted(f for f in run_dir.iterdir()
+                           if f.is_file() and f.suffix.lower() in self.PHOTO_SUFFIXES)
+        except OSError:
+            return []
+        return files
+
+    # -- worker ---------------------------------------------------------------
+    def _loop(self) -> None:
+        while True:
+            self._wakeup.wait()
+            self._wakeup.clear()
+            with self._lock:
+                due, self._pending = self._pending, set()
+            for run in sorted(due):
+                self._build(run)
+
+    def _settings(self, run_dir: Path) -> dict:
+        """GIF settings for this run: the Pi's _meta.json when present (the
+        settings in effect AT CAPTURE TIME), else the Pi's live config,
+        else the app's defaults - always filtered to known keys."""
+        cfg = dict(vmconfig.DEFAULTS)
+        meta = None
+        try:
+            meta = json.loads((run_dir / "_meta.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            meta = None
+        if not isinstance(meta, dict):
+            url = self._get_pi_url()
+            live = fetch_pi_config(url) if url else None
+            if isinstance(live, dict):
+                meta = live               # older Pi without _meta.json
+        if isinstance(meta, dict):
+            cfg.update({k: v for k, v in meta.items() if k in vmconfig.DEFAULTS})
+        return cfg
+
+    def _build(self, run_name: str) -> None:
+        """Build one run's flipbook. Every error is swallowed on purpose:
+        the thread must never die, and a failed run simply stays photo-only
+        until a later scan() retries it."""
+        import traceback
+        run_dir = self.inbox / run_name
+        with self._lock:
+            self._building.add(run_name)
+        try:
+            if not run_dir.is_dir() or self._gif_of(run_dir) is not None:
+                return                    # deleted meanwhile, or already built
+            photos = self._photos(run_dir)
+            if len(photos) < 2:
+                return
+            cfg = self._settings(run_dir)
+            staging = run_dir / "_building"
+            staging.mkdir(exist_ok=True)
+            gif = staging / f"{run_name}_flipbook.gif"
+            build_gif(photos, gif, cfg)   # writes the .mp4 next to the .gif
+            mp4 = gif.with_suffix(".mp4")
+            os.replace(gif, run_dir / f"{run_name}_flipbook.gif")
+            if mp4.exists():
+                os.replace(mp4, run_dir / f"{run_name}_flipbook.mp4")
+            if self.on_done is not None:
+                try:
+                    self.on_done(run_name)
+                except Exception:
+                    pass
+        except Exception:
+            print(f"WARNING: flipbook build failed for {run_name}:\n"
+                  f"{traceback.format_exc()}", file=sys.stderr)
+        finally:
+            shutil.rmtree(run_dir / "_building", ignore_errors=True)
+            with self._lock:
+                self._building.discard(run_name)
 
 
 # --------------------------------------------------------------------------
@@ -575,6 +732,9 @@ class RunCard(ctk.CTkFrame):
         self.run_name = run_name
         self._on_delete = on_delete
         self._gif: GifPreview | None = None
+        self._mp4_btn = None               # "Open MP4" button, once it exists
+        self._count_lbl = None             # "N photo(s)" label (anchor for the button)
+        self._bottom = None
         self._on_pi: bool | None = None
         self._pi_btns: list = []
         self._pc_btn = None
@@ -604,15 +764,31 @@ class RunCard(ctk.CTkFrame):
 
         bottom = ctk.CTkFrame(self, fg_color="transparent")
         bottom.grid(row=2, column=1, sticky="w", padx=(0, 12), pady=(2, 12))
+        self._bottom = bottom
         if mp4 is not None:
-            ctk.CTkButton(bottom, text="Open MP4", width=86,
-                          command=lambda: open_full(mp4)).pack(
-                side="left", padx=(0, 10))
-        ctk.CTkLabel(bottom, text=f"{len(photos)} photo(s)"
-                     + ("  -  click any image to open it full size" if photos else ""),
-                     text_color="#8a90a6", font=ctk.CTkFont(size=11),
-                     anchor="w").pack(side="left")
+            self._mp4_btn = ctk.CTkButton(bottom, text="Open MP4", width=86,
+                                          command=lambda: open_full(mp4))
+            self._mp4_btn.pack(side="left", padx=(0, 10))
+        self._count_lbl = ctk.CTkLabel(
+            bottom, text=f"{len(photos)} photo(s)"
+            + ("  -  click any image to open it full size" if photos else ""),
+            text_color="#8a90a6", font=ctk.CTkFont(size=11),
+            anchor="w")
+        self._count_lbl.pack(side="left")
         self.grid_columnconfigure(1, weight=1)
+
+    def update_media(self, gif: Path | None, mp4: Path | None) -> None:
+        """The flipbook appeared after the card was built (MediaBuilder
+        created it from the run's photos): add the preview and the Open
+        MP4 button IN PLACE - the card itself is never rebuilt."""
+        if gif is not None and self._gif is None:
+            self._gif = GifPreview(self, gif)
+            self._gif.grid(row=0, column=0, rowspan=3, padx=12, pady=12, sticky="n")
+            self._gif.bind("<Button-1>", lambda e: open_full(gif))
+        if mp4 is not None and self._mp4_btn is None:
+            self._mp4_btn = ctk.CTkButton(self._bottom, text="Open MP4", width=86,
+                                          command=lambda: open_full(mp4))
+            self._mp4_btn.pack(side="left", before=self._count_lbl, padx=(0, 10))
 
     def set_on_pi(self, on_pi: bool) -> None:
         """Show/hide the Pi delete buttons in place - the card is never rebuilt."""
@@ -840,7 +1016,7 @@ class PiConfigDialog(ctk.CTkToplevel):
         ("GIF output", "align_views", "Align views", "bool", "shift each camera so the subject lines up"),
         ("GIF output", "align_max_shift", "Alignment tolerance", "float", "max shift as a fraction of width (0.3)"),
         ("GIF output", "align_crop", "Crop to overlap", "bool", "cut off the bars alignment would leave"),
-        ("GIF output", "mp4", "Also write MP4", "bool", "H.264 next to the GIF; needs imageio-ffmpeg on the Pi"),
+        ("GIF output", "mp4", "Also write MP4", "bool", "H.264 next to the GIF; needs imageio-ffmpeg wherever the flipbook is built"),
         ("Capture", "capture_size", "Capture size", "size", "empty = sensor native, e.g. 1920x1080"),
         ("Capture", "capture_warmup", "CSI warm-up (s)", "float", "AF + exposure settle time"),
         ("Capture", "usb_warmup_frames", "USB warm-up (frames)", "int", "frames discarded"),
@@ -849,6 +1025,8 @@ class PiConfigDialog(ctk.CTkToplevel):
         ("Storage & sync", "shots_dir", "Shots folder", "str", "folder on the Pi"),
         ("Storage & sync", "keep_runs", "Keep newest runs", "int", "0 = keep everything"),
         ("Storage & sync", "pc_url", "PC receiver URL", "url", "empty = runs stay on the Pi"),
+        ("Storage & sync", "pc_builds_media", "PC builds the flipbook", "bool",
+         "on = the Pi sends just the photos and this app builds the GIF/MP4; off = the Pi builds them"),
         ("Storage & sync", "serve_port", "Library server port", "int", "0 = server off"),
         ("Pi access", "allow_remote_delete", "Let the app delete runs", "bool", None),
         ("Pi access", "allow_remote_config", "Let the app edit these settings", "bool", None),
@@ -1162,6 +1340,14 @@ class App(ctk.CTk):
         self._touchpad = TouchpadScrollFix(self)
         self._touchpad.register(self.gallery)
 
+        # When the Pi has "pc_builds_media" on, the PC builds the flipbooks:
+        # the receiver notifies this as soon as a run's _meta.json (the last
+        # file) arrives, a startup scan catches runs from before this session,
+        # and every completed sync scans again (see _start_sync).
+        self._builder = MediaBuilder(self.inbox, get_pi_url=lambda: self.pi_url)
+        Receiver.on_complete = self._builder.notify
+        self.after(1500, self._startup_scan)
+
         self.refresh()
         self._poll()
         if self.pi_url:
@@ -1262,6 +1448,7 @@ class App(ctk.CTk):
                 self._cards[name] = card
             else:
                 card.set_on_pi(on_pi)
+                card.update_media(gif, mp4)   # flipbook may have just been built
             if passes(name):
                 card.grid(row=row, column=0, sticky="ew", pady=6)
                 row += 1
@@ -1333,11 +1520,13 @@ class App(ctk.CTk):
         self.inbox = new_inbox
         self._no_tombstone_next = True       # nothing was deleted, we moved
         Receiver.inbox = new_inbox           # the Pi uploads to the new folder
+        self._builder.inbox = new_inbox      # flipbook builder follows too
         settings = load_settings()
         settings["export_dir"] = str(new_inbox)
         save_settings(settings)
         self.folder_btn.configure(text=self._folder_label())
         self.refresh()
+        self._builder.scan()        # the new folder may hold photo-only runs
 
     def _poll(self):
         # a Pi announced itself (or the subnet scan found one): check it's
@@ -1491,8 +1680,18 @@ class App(ctk.CTk):
                 self._sync_error = str(exc)
             finally:
                 self._syncing = False
+                # sync done: the library is consistent again, so photo-only
+                # runs (pc_builds_media) can be built from it
+                self._builder.scan()
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _startup_scan(self) -> None:
+        """First library scan of a session. Skipped while the opening sync
+        is still running - its finally clause scans once the library is
+        complete (a half-synced run would build from missing photos)."""
+        if not self._syncing:
+            self._builder.scan()
 
     def on_set_pi(self) -> None:
         dlg = PiDialog(self, self.pi_url)

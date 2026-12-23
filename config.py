@@ -42,6 +42,7 @@ DEFAULTS = {
     "shots_dir": "shots",
     "keep_runs": 0,
     "pc_url": None,             # e.g. "http://192.168.1.25:8080"; null = don't send
+    "pc_builds_media": True,    # true = the PC app builds the GIF/MP4; false = the Pi does
     "serve_port": 8091,         # Pi library server port for PC sync; 0 = disabled
     "allow_remote_delete": True,  # let the PC app delete runs on the Pi
     "allow_remote_config": True,  # let the PC app view/edit this file over the LAN
@@ -71,6 +72,7 @@ DESCRIPTIONS = {
     "shots_dir": "folder where each run's photos and GIF are stored",
     "keep_runs": "keep only the newest N runs in shots_dir; 0 = keep everything",
     "pc_url": "address of the desktop receiver, e.g. 'http://192.168.1.25:8080'; null = keep everything on the Pi",
+    "pc_builds_media": "true = the Pi sends just the photos and the desktop app builds the GIF/MP4 (fast on the Pi); false = the Pi builds the flipbook itself before sending. Only applies when pc_url is set",
     "serve_port": "port for the Pi's library server the PC fetches runs from; 0 = disabled",
     "allow_remote_delete": "let the PC app delete runs from the Pi's storage; false = deletes only affect the PC",
     "allow_remote_config": "let the PC app view and edit this file over the LAN; false = settings only change on the Pi itself",

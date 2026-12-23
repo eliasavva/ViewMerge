@@ -52,7 +52,7 @@ except ImportError:
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config as vmconfig  # noqa: E402
-from delivery import deliver  # noqa: E402
+from delivery import deliver, writes_media_on_pc  # noqa: E402
 from viewmerge import build_gif  # noqa: E402
 
 # The HAT's four quadrants in GIF view order (views 1-4). ASSUMPTION:
@@ -315,6 +315,11 @@ def main() -> None:
         sys.exit("Need at least 2 photos for a GIF - nothing to do.")
 
     if args.no_gif:
+        deliver(cfg, out_dir)
+        return
+
+    if writes_media_on_pc(cfg):
+        print("PC builds the flipbook - sending photos only")
         deliver(cfg, out_dir)
         return
 
